@@ -59,6 +59,7 @@ class AssistantResult:
     pending_action: Optional[PendingConfirmationAction] = None
     action_executed: Optional[str] = None
     provider_name: str = "mock"
+    plan: Optional[Any] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -159,6 +160,11 @@ class JarvisAssistant:
             memory=self.memory,
             conv_manager=self.conv_manager,
         )
+
+        # Intelligent Task Planner (Phase T5)
+        from jarvis.planner.task_planner import TaskPlanner
+        self.planner = TaskPlanner(tool_registry=self.tool_registry)
+
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
             context_builder=self.context_builder,
@@ -264,6 +270,47 @@ class JarvisAssistant:
     # -------------------------------------------------------------------------
     # Main Query Processing Pipeline
     # -------------------------------------------------------------------------
+
+    def plan(
+        self,
+        objective: str,
+        context: Optional[Dict[str, Any]] = None,
+        language: str = "en",
+    ) -> AssistantResult:
+        """Generate a structured, validated TaskPlan from an objective without executing it."""
+        task_plan = self.planner.plan_objective(
+            raw_objective=objective,
+            context=context,
+            language_code=language,
+        )
+
+        # Build formatted presentation for UI & user
+        lines = [
+            f"📋 **JARVIS PLAN PROPOSAL: {task_plan.summary}**",
+            f"• **Status**: `{task_plan.status.value}` | **Overall Risk**: `{task_plan.risk_summary.overall_risk.value}`",
+            f"• **Approval Required**: {'YES' if task_plan.risk_summary.approval_required else 'NO'}",
+            f"• **Expected Final Outcome**: {task_plan.expected_final_outcome}",
+            "\n**Planned Steps:**",
+        ]
+        for s in task_plan.steps:
+            dep_str = f" (after {', '.join(s.dependencies)})" if s.dependencies else ""
+            appr_str = " ⚠️ [Requires Approval]" if s.requires_approval else ""
+            lines.append(f"{s.sequence}. **{s.title}** [{s.tool_name or 'unassigned'}]{dep_str}{appr_str} - {s.expected_outcome}")
+
+        if task_plan.validation_result and task_plan.validation_result.warnings:
+            lines.append(f"\n⚠️ **Warnings**: {', '.join(task_plan.validation_result.warnings)}")
+
+        reply_text = "\n".join(lines)
+        return AssistantResult(
+            text=reply_text,
+            response_language=language,
+            detected_language=language,
+            confidence=1.0,
+            is_code_switched=False,
+            requires_confirmation=task_plan.risk_summary.approval_required,
+            plan=task_plan,
+            action_executed="task_plan_generated",
+        )
 
     def process(
         self,
