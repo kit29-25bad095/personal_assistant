@@ -165,6 +165,18 @@ class JarvisAssistant:
         from jarvis.planner.task_planner import TaskPlanner
         self.planner = TaskPlanner(tool_registry=self.tool_registry)
 
+        # Durable Task Execution Engine (Phase T6)
+        from jarvis.execution.execution_manager import ExecutionManager
+        from jarvis.execution.execution_policy import ExecutionPolicy
+        self.execution_policy = ExecutionPolicy()
+        self.execution_manager = ExecutionManager(
+            db=self.db,
+            tool_registry=self.tool_registry,
+            security_gate=self.security,
+            policy=self.execution_policy,
+            emergency_stop=self.computer.emergency_stop,
+        )
+
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
             context_builder=self.context_builder,
@@ -182,6 +194,10 @@ class JarvisAssistant:
         """Register a callback (e.g. GUI signal) for real-time due reminders."""
         if listener not in self.notification_listeners:
             self.notification_listeners.append(listener)
+
+    def execute_plan(self, plan: Any, execute_async: bool = False) -> Any:
+        """Execute a validated TaskPlan through the durable execution engine."""
+        return self.execution_manager.submit_plan(plan, execute_async=execute_async)
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""

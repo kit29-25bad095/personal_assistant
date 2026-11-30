@@ -32,6 +32,7 @@ class QuickActionTray(QFrame):
     show_reminders = Signal()
     expand_hud = Signal()
     open_settings = Signal()
+    show_execution = Signal()
     emergency_stop = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -131,6 +132,13 @@ class QuickActionTray(QFrame):
         self.btn_expand.setToolTip("Expand to Full Holographic HUD Chat Interface")
         self.btn_expand.clicked.connect(self.expand_hud.emit)
         layout.addWidget(self.btn_expand)
+
+        # 6.5. Execution Tasks Monitor
+        self.btn_exec = QPushButton("⚡ TASKS")
+        self.btn_exec.setProperty("class", "trayBtn")
+        self.btn_exec.setToolTip("Open Durable Autonomous Task Execution Monitor")
+        self.btn_exec.clicked.connect(self.show_execution.emit)
+        layout.addWidget(self.btn_exec)
 
         # 7. Settings
         self.btn_settings = QPushButton("⚙ CFG")

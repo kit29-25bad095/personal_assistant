@@ -192,6 +192,7 @@ class JarvisCompanionWindow(QWidget):
         self.action_tray.show_system_status.connect(self._show_system_status)
         self.action_tray.show_notes.connect(self._open_notes)
         self.action_tray.show_reminders.connect(self._show_reminders)
+        self.action_tray.show_execution.connect(self._open_execution_monitor)
         self.action_tray.expand_hud.connect(self.expand_to_full_hud)
         self.action_tray.open_settings.connect(self._open_settings)
         self.action_tray.emergency_stop.connect(self._emergency_stop)
@@ -323,6 +324,12 @@ class JarvisCompanionWindow(QWidget):
                 custom_message=f"{count} REMINDERS: {first_msg}",
                 duration_seconds=5.0,
             )
+
+    def _open_execution_monitor(self) -> None:
+        """Open the Durable Autonomous Task Execution Monitor dialog."""
+        from jarvis.ui.execution_panel import ExecutionMonitorDialog
+        dlg = ExecutionMonitorDialog(self.assistant.execution_manager, self)
+        dlg.exec()
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.assistant, self)
