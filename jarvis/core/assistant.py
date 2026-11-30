@@ -145,9 +145,16 @@ class JarvisAssistant:
         )
         self.scheduler.start()
 
-        # Agent Orchestrator Subsystem (Phase T1)
+        # Agent Orchestrator Subsystem (Phase T1 & T4)
         self.tool_registry = ToolRegistry()
         register_standard_tools(self.tool_registry, self)
+        from jarvis.computer.computer_controller import ComputerController
+        from jarvis.computer.tools import register_computer_tools
+        self.computer = ComputerController(
+            security_gate=self.security,
+            allowed_apps=list(self.config.allowed_app_names),
+        )
+        register_computer_tools(self.tool_registry, self)
         self.context_builder = ContextBuilder(
             memory=self.memory,
             conv_manager=self.conv_manager,
@@ -184,6 +191,13 @@ class JarvisAssistant:
                 logger.debug(f"Error stopping speech synthesizer: {e}")
         if hasattr(self, "voice_state") and self.voice_state is not None:
             self.voice_state.force_state(VoiceState.IDLE)
+        if hasattr(self, "computer") and self.computer is not None:
+            try:
+                self.computer.emergency_stop()
+                if hasattr(self.computer, "screenshot_service"):
+                    self.computer.screenshot_service.cleanup_all()
+            except Exception as e:
+                logger.debug(f"Error stopping computer controller: {e}")
         if hasattr(self, "scheduler"):
             self.scheduler.stop()
 

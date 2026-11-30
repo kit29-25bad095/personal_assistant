@@ -333,8 +333,13 @@ class JarvisCompanionWindow(QWidget):
             self.reactor.set_reduced_motion(self.settings.reduced_motion)
 
     def _emergency_stop(self) -> None:
-        """Emergency Stop: Interrupt speech, clear pending confirmations, halt audio."""
+        """Emergency Stop: Interrupt speech, clear pending confirmations, halt audio and desktop automation."""
         self.assistant.synthesizer.stop_speaking()
+        if hasattr(self.assistant, "computer") and self.assistant.computer is not None:
+            try:
+                self.assistant.computer.emergency_stop()
+            except Exception as e:
+                logger.debug(f"Computer emergency stop note: {e}")
         if self.assistant.security.pending_action:
             self.assistant.security.pending_action = None
         self.state_manager.transition_to(CompanionState.IDLE, custom_message="EMERGENCY ABORT EXECUTED", duration_seconds=4.0)
