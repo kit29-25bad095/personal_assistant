@@ -40,6 +40,7 @@ from jarvis.voice.audio_input import AudioInputWorker
 from jarvis.voice.language_detection import DetectionResult, LanguageDetectionService
 from jarvis.voice.speech_recognition import STTResult, SpeechRecognizer
 from jarvis.voice.speech_synthesis import SpeechSynthesizer
+from jarvis.voice.state_machine import VoiceState, VoiceStateMachine
 from jarvis.voice.wake_word import WakeWordService
 
 logger = logging.getLogger("jarvis.core.assistant")
@@ -111,6 +112,7 @@ class JarvisAssistant:
         )
         self.wake_service = WakeWordService(self.config.wake_word)
         self.audio_worker = AudioInputWorker(sample_rate=self.config.whisper_sample_rate)
+        self.voice_state = VoiceStateMachine(initial_state=VoiceState.IDLE)
 
         # AI Reasoning Providers
         self.providers: Dict[str, BaseLLMProvider] = {
@@ -170,6 +172,18 @@ class JarvisAssistant:
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""
+        if hasattr(self, "audio_worker") and self.audio_worker is not None:
+            try:
+                self.audio_worker.stop_recording()
+            except Exception as e:
+                logger.debug(f"Error stopping audio worker: {e}")
+        if hasattr(self, "synthesizer") and self.synthesizer is not None:
+            try:
+                self.synthesizer.stop_speaking()
+            except Exception as e:
+                logger.debug(f"Error stopping speech synthesizer: {e}")
+        if hasattr(self, "voice_state") and self.voice_state is not None:
+            self.voice_state.force_state(VoiceState.IDLE)
         if hasattr(self, "scheduler"):
             self.scheduler.stop()
 
@@ -245,11 +259,15 @@ class JarvisAssistant:
     ) -> AssistantResult:
         """End-to-end execution pipeline for text or audio input."""
         # 1. Speech Recognition / Text Input Pipeline
-        if isinstance(user_input, Path) or (
+        is_audio = isinstance(user_input, Path) or (
             isinstance(user_input, str)
             and Path(user_input).is_file()
             and Path(user_input).suffix.lower() in (".wav", ".mp3", ".ogg", ".flac")
-        ):
+        )
+
+        if is_audio:
+            if hasattr(self, "voice_state"):
+                self.voice_state.force_state(VoiceState.TRANSCRIBING)
             stt: STTResult = self.recognizer.transcribe_file(
                 user_input, force_language=force_language
             )
@@ -262,6 +280,8 @@ class JarvisAssistant:
             raw_text = str(user_input).strip()
             if len(raw_text) > 8000:
                 logger.warning("User input length exceeds 8000 characters; rejected.")
+                if hasattr(self, "voice_state"):
+                    self.voice_state.force_state(VoiceState.IDLE)
                 return AssistantResult(
                     text="Request exceeds maximum allowable length of 8000 characters. Please shorten your request.",
                     response_language="en",
@@ -281,9 +301,14 @@ class JarvisAssistant:
         is_wake, query_body = self.wake_service.check_wake_word(
             raw_text, is_speaking=self.synthesizer.is_speaking
         )
+        if is_wake and hasattr(self, "voice_state"):
+            self.voice_state.force_state(VoiceState.WAKE_WORD_DETECTED)
         active_query = query_body if is_wake and query_body.strip() else raw_text
 
         # Delegate to unified Agent Orchestrator (Phase T1)
+        if hasattr(self, "voice_state"):
+            self.voice_state.force_state(VoiceState.PROCESSING)
+
         orch_res = self.orchestrator.process(
             user_query=active_query,
             session_id=session_id,
@@ -293,6 +318,12 @@ class JarvisAssistant:
             is_code_switched=is_code_switched,
             secondary_language=sec_lang,
         )
+
+        if hasattr(self, "voice_state"):
+            if orch_res.requires_confirmation:
+                self.voice_state.force_state(VoiceState.WAITING_FOR_APPROVAL)
+            else:
+                self.voice_state.force_state(VoiceState.IDLE)
 
         return AssistantResult(
             text=orch_res.text,

@@ -200,6 +200,15 @@ class JarvisCompanionWindow(QWidget):
         self.state_manager.state_changed.connect(self._on_state_changed)
         self.state_manager.status_text_changed.connect(self._on_status_text_changed)
         self.state_manager.audio_level_changed.connect(self.reactor.set_audio_level)
+        # Connect real-time audio input worker level to state manager & waveform
+        if hasattr(self.assistant, "audio_worker") and self.assistant.audio_worker is not None:
+            self.assistant.audio_worker.set_audio_level_callback(self._on_audio_level_input)
+
+    def _on_audio_level_input(self, level: float) -> None:
+        """Receive live RMS audio level (0.0 - 1.0) from microphone."""
+        self.state_manager.set_audio_level(level)
+        if self.state_manager.current_state in (CompanionState.LISTENING, CompanionState.SPEAKING):
+            self.waveform.set_active(True, amplitude=max(0.1, min(1.0, level * 2.0)))
 
     def _on_state_changed(self, old_state: CompanionState, new_state: CompanionState) -> None:
         self.reactor.set_state(new_state)

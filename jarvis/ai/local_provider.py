@@ -174,14 +174,14 @@ class OllamaProvider(BaseLLMProvider):
                 return LLMResponse(
                     text=content,
                     provider_name="ollama",
-                    model_name=self.model,
+                    model_name=self.active_model,
                     success=True,
                     latency_seconds=time.time() - t0,
                 )
             return LLMResponse(
                 text="",
                 provider_name="ollama",
-                model_name=self.model,
+                model_name=self.active_model,
                 success=False,
                 error_message=f"HTTP {resp.status_code}: {resp.text}",
                 latency_seconds=time.time() - t0,
@@ -190,7 +190,7 @@ class OllamaProvider(BaseLLMProvider):
             return LLMResponse(
                 text="",
                 provider_name="ollama",
-                model_name=self.model,
+                model_name=self.active_model,
                 success=False,
                 error_message=str(exc),
                 latency_seconds=time.time() - t0,

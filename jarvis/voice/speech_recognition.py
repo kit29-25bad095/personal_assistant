@@ -7,7 +7,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from jarvis.voice.language_detection import DetectionResult, LanguageDetectionService
 
@@ -26,6 +26,7 @@ class STTResult:
     latency_seconds: float
     raw_whisper_language: Optional[str] = None
     is_cloud: bool = False
+    error: Optional[str] = None
 
 
 class SpeechRecognizer:
@@ -36,11 +37,13 @@ class SpeechRecognizer:
         model_size: str = "base",
         device: str = "cpu",
         compute_type: str = "int8",
+        beam_size: int = 5,
         detector: Optional[LanguageDetectionService] = None,
     ) -> None:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
+        self.beam_size = beam_size
         self.detector = detector or LanguageDetectionService()
         self._model = None
         self._lock = threading.Lock()
@@ -58,7 +61,7 @@ class SpeechRecognizer:
             return False
 
     def load_model(self) -> bool:
-        """Lazily load Faster-Whisper weights."""
+        """Lazily load Faster-Whisper weights, reusing single instance."""
         if not self._is_available:
             return False
 
@@ -80,7 +83,7 @@ class SpeechRecognizer:
                     logger.info("Faster-Whisper model ready.")
                     return True
                 except Exception as exc:
-                    logger.error(f"Failed to load Faster-Whisper: {exc}")
+                    logger.error(f"Failed to load Faster-Whisper model: {exc}")
                     return False
         return True
 
@@ -90,8 +93,23 @@ class SpeechRecognizer:
         force_language: Optional[str] = None,
         context_lang: Optional[str] = None,
     ) -> STTResult:
-        """Transcribe an audio file and run language detection."""
+        """Transcribe an audio file and run multilingual language detection."""
         t0 = time.time()
+        p = Path(audio_path)
+
+        # Validate file existence and sanity
+        if not p.is_file() or p.stat().st_size == 0:
+            logger.warning(f"Audio file '{audio_path}' does not exist or is empty.")
+            return STTResult(
+                text="",
+                detected_language="en",
+                confidence=0.0,
+                is_code_switched=False,
+                secondary_language=None,
+                latency_seconds=time.time() - t0,
+                error="File missing or empty",
+            )
+
         if not self.load_model() or self._model is None:
             return STTResult(
                 text="",
@@ -100,20 +118,22 @@ class SpeechRecognizer:
                 is_code_switched=False,
                 secondary_language=None,
                 latency_seconds=time.time() - t0,
+                error="Model not loaded",
             )
 
         try:
-            segments, info = self._model.transcribe(
-                str(audio_path),
-                language=force_language,
-                beam_size=5,
-                vad_filter=True,
-            )
-            full_text = " ".join([s.text.strip() for s in segments if s.text]).strip()
-            raw_lang = info.language or "en"
-            raw_prob = float(info.language_probability or 0.0)
+            with self._lock:
+                segments, info = self._model.transcribe(
+                    str(p),
+                    language=force_language,
+                    beam_size=self.beam_size,
+                    vad_filter=True,
+                )
+                full_text = " ".join([s.text.strip() for s in segments if s.text]).strip()
+                raw_lang = info.language or "en"
+                raw_prob = float(info.language_probability or 0.0)
 
-            # Route through multi-signal language detector
+            # Route through multi-signal language and code-switching detector
             det: DetectionResult = self.detector.analyze(
                 text=full_text,
                 whisper_lang=raw_lang,
@@ -140,7 +160,26 @@ class SpeechRecognizer:
                 is_code_switched=False,
                 secondary_language=None,
                 latency_seconds=time.time() - t0,
+                error=str(exc),
             )
+
+    def transcribe_file_async(
+        self,
+        audio_path: str | Path,
+        on_complete: Callable[[STTResult], None],
+        force_language: Optional[str] = None,
+        context_lang: Optional[str] = None,
+    ) -> None:
+        """Non-blocking transcription executed on background thread."""
+        def _worker():
+            res = self.transcribe_file(audio_path, force_language=force_language, context_lang=context_lang)
+            try:
+                on_complete(res)
+            except Exception as cb_exc:
+                logger.error(f"Error in async transcription callback: {cb_exc}")
+
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
 
     def process_text_fallback(self, text: str, context_lang: Optional[str] = None) -> STTResult:
         """Process direct text queries through the same multi-signal detection pipeline."""
