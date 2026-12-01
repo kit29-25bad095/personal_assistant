@@ -193,6 +193,7 @@ class JarvisCompanionWindow(QWidget):
         self.action_tray.show_notes.connect(self._open_notes)
         self.action_tray.show_reminders.connect(self._show_reminders)
         self.action_tray.show_execution.connect(self._open_execution_monitor)
+        self.action_tray.show_scheduler.connect(self._open_scheduler_monitor)
         self.action_tray.expand_hud.connect(self.expand_to_full_hud)
         self.action_tray.open_settings.connect(self._open_settings)
         self.action_tray.emergency_stop.connect(self._emergency_stop)
@@ -331,6 +332,16 @@ class JarvisCompanionWindow(QWidget):
         dlg = ExecutionMonitorDialog(self.assistant.execution_manager, self)
         dlg.exec()
 
+    def _open_scheduler_monitor(self) -> None:
+        """Open the Persistent Advanced Schedule Management dialog."""
+        from jarvis.ui.scheduler_panel import SchedulerMonitorDialog
+        dlg = SchedulerMonitorDialog(
+            self.assistant.scheduler_service,
+            execution_manager=self.assistant.execution_manager,
+            parent=self,
+        )
+        dlg.exec()
+
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.assistant, self)
         if dlg.exec():
@@ -342,6 +353,11 @@ class JarvisCompanionWindow(QWidget):
     def _emergency_stop(self) -> None:
         """Emergency Stop: Interrupt speech, clear pending confirmations, halt audio and desktop automation."""
         self.assistant.synthesizer.stop_speaking()
+        if hasattr(self.assistant, "emergency_stop") and self.assistant.emergency_stop is not None:
+            try:
+                self.assistant.emergency_stop.trigger("User triggered Companion Emergency Stop")
+            except Exception as e:
+                logger.debug(f"EmergencyStop trigger note: {e}")
         if hasattr(self.assistant, "computer") and self.assistant.computer is not None:
             try:
                 self.assistant.computer.emergency_stop()

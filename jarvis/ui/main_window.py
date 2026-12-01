@@ -255,6 +255,11 @@ class JarvisMainWindow(QMainWindow):
         btn_memory.clicked.connect(self._open_memory_panel)
         left_layout.addWidget(btn_memory)
 
+        btn_scheduler = QPushButton("SCHEDULER & TASKS")
+        btn_scheduler.setObjectName("actionBtn")
+        btn_scheduler.clicked.connect(self._open_scheduler_monitor)
+        left_layout.addWidget(btn_scheduler)
+
         btn_settings = QPushButton("SYSTEM SETTINGS")
         btn_settings.setObjectName("actionBtn")
         btn_settings.clicked.connect(self._open_settings)
@@ -376,6 +381,15 @@ class JarvisMainWindow(QMainWindow):
 
     def _open_memory_panel(self) -> None:
         dlg = MemoryPanelDialog(self.assistant, self)
+        dlg.exec()
+
+    def _open_scheduler_monitor(self) -> None:
+        from jarvis.ui.scheduler_panel import SchedulerMonitorDialog
+        dlg = SchedulerMonitorDialog(
+            self.assistant.scheduler_service,
+            execution_manager=self.assistant.execution_manager,
+            parent=self,
+        )
         dlg.exec()
 
     def _on_enter(self) -> None:

@@ -138,6 +138,41 @@ class CommandRegistry:
             is_sensitive=True,
             requires_confirmation=True,
         ),
+        "create_schedule": IntentDefinition(
+            name="create_schedule",
+            description="Create a persistent one-time or recurring task schedule",
+            is_sensitive=False,
+            allowed_params=["raw_query", "timezone_name"],
+        ),
+        "list_schedules": IntentDefinition(
+            name="list_schedules",
+            description="List persistent one-time and recurring scheduled tasks",
+            is_sensitive=False,
+        ),
+        "pause_schedule": IntentDefinition(
+            name="pause_schedule",
+            description="Pause a matching scheduled task",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "resume_schedule": IntentDefinition(
+            name="resume_schedule",
+            description="Resume or enable a paused/disabled scheduled task",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "disable_schedule": IntentDefinition(
+            name="disable_schedule",
+            description="Disable a scheduled task",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "cancel_schedule": IntentDefinition(
+            name="cancel_schedule",
+            description="Cancel/delete a scheduled task",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
     }
 
     @classmethod

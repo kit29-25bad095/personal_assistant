@@ -166,16 +166,32 @@ class JarvisAssistant:
         self.planner = TaskPlanner(tool_registry=self.tool_registry)
 
         # Durable Task Execution Engine (Phase T6)
+        from jarvis.computer.emergency_stop import EmergencyStop
         from jarvis.execution.execution_manager import ExecutionManager
         from jarvis.execution.execution_policy import ExecutionPolicy
+        self.emergency_stop = EmergencyStop(
+            isolated=True,
+            external_check=lambda: self.computer.safety_policy.is_emergency_stopped,
+        )
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
             db=self.db,
             tool_registry=self.tool_registry,
             security_gate=self.security,
             policy=self.execution_policy,
-            emergency_stop=self.computer.emergency_stop,
+            emergency_stop=self.emergency_stop,
         )
+
+        # Persistent Advanced Scheduler Subsystem (Phase T7)
+        from jarvis.scheduler.scheduler_service import SchedulerService
+        self.scheduler_service = SchedulerService(
+            db=self.db,
+            planner=self.planner,
+            execution_manager=self.execution_manager,
+            emergency_stop=self.emergency_stop,
+            on_reminder_due=self._handle_reminder_due,
+        )
+        self.scheduler_service.start()
 
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
@@ -201,6 +217,13 @@ class JarvisAssistant:
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""
+        if hasattr(self, "scheduler_service") and self.scheduler_service is not None:
+            try:
+                self.scheduler_service.stop(timeout=3.0)
+            except Exception as e:
+                logger.debug(f"Error stopping scheduler service: {e}")
+        if hasattr(self, "scheduler"):
+            self.scheduler.stop()
         if hasattr(self, "audio_worker") and self.audio_worker is not None:
             try:
                 self.audio_worker.stop_recording()
@@ -220,8 +243,6 @@ class JarvisAssistant:
                     self.computer.screenshot_service.cleanup_all()
             except Exception as e:
                 logger.debug(f"Error stopping computer controller: {e}")
-        if hasattr(self, "scheduler"):
-            self.scheduler.stop()
 
     def _handle_reminder_due(self, reminder: Dict[str, Any]) -> None:
         """Process a due reminder: trigger voice alert and notify UI listeners."""

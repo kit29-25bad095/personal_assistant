@@ -195,6 +195,12 @@ class AgentOrchestrator:
                     "create_reminder": "create_reminder",
                     "list_reminders": "list_reminders",
                     "cancel_reminder": "cancel_reminder",
+                    "create_schedule": "create_schedule",
+                    "list_schedules": "list_schedules",
+                    "pause_schedule": "pause_schedule",
+                    "resume_schedule": "resume_schedule",
+                    "disable_schedule": "disable_schedule",
+                    "cancel_schedule": "cancel_schedule",
                     "start_developer_agent": "start_developer_agent",
                 }
                 action_name = action_map.get(tool_name)

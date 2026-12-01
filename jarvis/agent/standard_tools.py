@@ -558,4 +558,171 @@ def register_standard_tools(tools: ToolRegistry, assistant: Any) -> None:
         )
     )
 
+    # 20. create_schedule (Phase T7)
+    def _create_schedule_handler(params: Dict[str, Any]) -> ToolResult:
+        raw_query = params.get("raw_query", "")
+        lang = params.get("language", "en")
+        tz_name = params.get("timezone_name", "LOCAL")
+
+        from jarvis.scheduler.nl_scheduler import parse_natural_schedule
+        from jarvis.scheduler.models import ScheduleType
+
+        parsed = parse_natural_schedule(raw_query, timezone_name=tz_name)
+        if parsed.is_ambiguous:
+            msg = parsed.clarification_prompt or "When would you like me to schedule this task?"
+            return ToolResult(success=False, output=msg, error="ambiguous_schedule", metadata={"is_ambiguous": True})
+        if not parsed.is_valid:
+            msg = parsed.error_message or "Could not parse schedule date or time."
+            return ToolResult(success=False, output=msg, error=msg)
+
+        svc = getattr(assistant, "scheduler_service", None)
+        if svc is None:
+            return ToolResult(success=False, output="Scheduler subsystem unavailable.", error="no_scheduler")
+
+        try:
+            if parsed.schedule_type == ScheduleType.RECURRING and parsed.recurrence_rule:
+                sched = svc.create_recurring_schedule(
+                    name=parsed.name,
+                    objective=parsed.objective,
+                    recurrence_rule=parsed.recurrence_rule,
+                    timezone_name=parsed.timezone_name,
+                    action_type=parsed.action_type,
+                )
+            elif parsed.run_at_local is not None:
+                sched = svc.create_one_time_schedule(
+                    name=parsed.name,
+                    objective=parsed.objective,
+                    run_at=parsed.run_at_local,
+                    timezone_name=parsed.timezone_name,
+                    action_type=parsed.action_type,
+                )
+            else:
+                return ToolResult(success=False, output="Missing target date/time.", error="missing_time")
+
+            summary = (
+                f"Schedule [{sched.schedule_id}] created:\n"
+                f"• Task: {sched.objective}\n"
+                f"• When: {parsed.display_summary} ({sched.timezone_name})\n"
+                f"• Policy: {sched.missed_run_policy.value} | Risk: {sched.risk_tier.value}"
+                f"{' (Approval Required before sensitive execution)' if sched.requires_approval else ''}"
+            )
+            if lang == "ta":
+                summary = f"அட்டவணை [{sched.schedule_id}] உருவாக்கப்பட்டது: '{sched.objective}' ({parsed.display_summary}, {sched.timezone_name})."
+            elif lang == "hi":
+                summary = f"शेड्यूल [{sched.schedule_id}] बनाया गया: '{sched.objective}' ({parsed.display_summary}, {sched.timezone_name})."
+            return ToolResult(success=True, output=summary, metadata={"schedule_id": sched.schedule_id})
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Failed to create schedule: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="create_schedule",
+            description="Create a persistent one-time or recurring task schedule.",
+            input_schema={
+                "raw_query": {"type": "str", "required": True},
+                "timezone_name": {"type": "str", "required": False},
+                "language": {"type": "str", "required": False},
+            },
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_create_schedule_handler,
+        )
+    )
+
+    # 21. list_schedules
+    def _list_schedules_handler(params: Dict[str, Any]) -> ToolResult:
+        svc = getattr(assistant, "scheduler_service", None)
+        if svc is None:
+            return ToolResult(success=False, output="Scheduler subsystem unavailable.", error="no_scheduler")
+        schedules = svc.list_schedules(limit=20)
+        if not schedules:
+            return ToolResult(success=True, output="You have no persistent scheduled tasks currently, Sir.")
+        lines = ["Scheduled Tasks:"]
+        for s in schedules:
+            lines.append(
+                f"• [{s.schedule_id}] {s.name} | {s.schedule_type.value} | Status: {s.status.value} | TZ: {s.timezone_name}"
+            )
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(schedules)})
+
+    tools.register(
+        ToolDefinition(
+            name="list_schedules",
+            description="List all persistent one-time and recurring scheduled tasks.",
+            input_schema={"language": {"type": "str", "required": False}},
+            output_schema={"schedules": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_list_schedules_handler,
+        )
+    )
+
+    # 22-25. Schedule Lifecycle Helpers (pause/resume/disable/cancel)
+    def _match_schedule(svc: Any, query: str) -> Optional[Any]:
+        schedules = svc.list_schedules(limit=100)
+        q = (query or "").lower()
+        q_tokens = [w for w in re.findall(r"\w+", q) if w not in ("my", "schedule", "task", "reminder", "the")]
+        best = None
+        for s in schedules:
+            hay = f"{s.schedule_id} {s.name} {s.objective} {s.schedule_type.value}".lower()
+            if s.schedule_id.lower() == q.strip():
+                return s
+            if q_tokens and any(tok in hay for tok in q_tokens):
+                best = s
+                break
+            if "daily" in q and s.recurrence_rule and s.recurrence_rule.frequency.value == "DAILY":
+                best = s
+                break
+            if "weekly" in q and s.recurrence_rule and s.recurrence_rule.frequency.value in ("WEEKLY", "SPECIFIC_WEEKDAYS"):
+                best = s
+                break
+        return best or (schedules[0] if len(schedules) == 1 else None)
+
+    def _schedule_lifecycle_factory(action: str) -> Callable[[Dict[str, Any]], ToolResult]:
+        def _handler(params: Dict[str, Any]) -> ToolResult:
+            svc = getattr(assistant, "scheduler_service", None)
+            if svc is None:
+                return ToolResult(success=False, output="Scheduler subsystem unavailable.", error="no_scheduler")
+            query = params.get("query") or params.get("raw_query") or ""
+            target = _match_schedule(svc, query)
+            if not target:
+                return ToolResult(success=False, output=f"Could not find a matching schedule for '{query}'.", error="not_found")
+            try:
+                if action == "pause":
+                    svc.pause_schedule(target.schedule_id)
+                    return ToolResult(success=True, output=f"Schedule '{target.name}' [{target.schedule_id}] paused.")
+                if action == "resume":
+                    svc.resume_schedule(target.schedule_id)
+                    return ToolResult(success=True, output=f"Schedule '{target.name}' [{target.schedule_id}] resumed/enabled.")
+                if action == "disable":
+                    svc.disable_schedule(target.schedule_id)
+                    return ToolResult(success=True, output=f"Schedule '{target.name}' [{target.schedule_id}] disabled.")
+                if action == "cancel":
+                    svc.delete_schedule(target.schedule_id)
+                    return ToolResult(success=True, output=f"Schedule '{target.name}' [{target.schedule_id}] cancelled and removed.")
+            except Exception as exc:
+                return ToolResult(success=False, output=f"Failed to {action} schedule: {exc}", error=str(exc))
+            return ToolResult(success=False, output="Unsupported action.")
+        return _handler
+
+    for act_name, desc in (
+        ("pause_schedule", "Pause a persistent schedule."),
+        ("resume_schedule", "Resume or enable a paused or disabled schedule."),
+        ("disable_schedule", "Disable an active or paused schedule."),
+        ("cancel_schedule", "Cancel and delete a scheduled task."),
+    ):
+        tools.register(
+            ToolDefinition(
+                name=act_name,
+                description=desc,
+                input_schema={"query": {"type": "str", "required": False}, "raw_query": {"type": "str", "required": False}},
+                output_schema={"message": {"type": "str"}},
+                risk_level=RiskLevel.REVERSIBLE,
+                is_read_only=False,
+                is_reversible=(act_name != "cancel_schedule"),
+                handler=_schedule_lifecycle_factory(act_name.split("_")[0]),
+            )
+        )
+
     logger.info(f"Registered {len(tools.list_tool_names())} standard tools in ToolRegistry.")

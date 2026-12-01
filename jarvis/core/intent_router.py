@@ -192,6 +192,68 @@ class IntentRouter:
                     requires_confirmation=False,
                 )
 
+        # Check List Scheduled Tasks: "show my scheduled tasks", "list schedules", "my scheduled tasks"
+        if re.search(
+            r"\b(?:show|list|view|get)\s+(?:my\s+)?(?:scheduled\s+tasks|schedules|scheduled\s+jobs)\b|"
+            r"^my\s+scheduled\s+tasks\b",
+            clean,
+            re.IGNORECASE,
+        ):
+            return RoutedIntent(
+                name="list_schedules",
+                confidence=0.96,
+                parameters={},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Pause/Resume/Disable/Cancel Schedule: "pause my daily reminder", "disable my morning task", "cancel my weekly task"
+        sched_ctrl_match = re.match(
+            r"^(pause|resume|enable|disable|cancel|delete)\s+(?:my\s+)?(.+?(?:schedule|task|reminder))\s*$",
+            clean,
+            re.IGNORECASE,
+        )
+        if sched_ctrl_match and not re.search(r"\breminder\s+(?:#\s*)?\d+\b", clean, re.IGNORECASE):
+            verb = sched_ctrl_match.group(1).lower()
+            target_desc = sched_ctrl_match.group(2).strip()
+            action_name = {
+                "pause": "pause_schedule",
+                "resume": "resume_schedule",
+                "enable": "resume_schedule",
+                "disable": "disable_schedule",
+                "cancel": "cancel_schedule",
+                "delete": "cancel_schedule",
+            }[verb]
+            return RoutedIntent(
+                name=action_name,
+                confidence=0.94,
+                parameters={"query": target_desc, "raw_query": clean},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Recurring or Explicit Scheduled Task:
+        # e.g. "Every weekday at 8 AM, remind me...", "Open my notes every Sunday at 6 PM", "Schedule this task for next Friday"
+        if (
+            re.search(
+                r"\bevery\s+(?:day|daily|weekday|weekdays|weekend|weekends|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+                r"தினமும்|रोज़|"
+                r"^(?:please\s+)?schedule\b",
+                clean,
+                re.IGNORECASE,
+            )
+        ):
+            return RoutedIntent(
+                name="create_schedule",
+                confidence=0.95,
+                parameters={"raw_query": clean},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
         # Check Retrieve Notes: "show notes", "list notes", "my notes", "குறிப்புகளை காட்டு"
         if re.search(r"\b(?:show\s+notes|list\s+notes|my\s+notes|meine\s+notizen)\b|குறிப்புகளை\s*காட்டு|नोट्स\s*दिखाओ", clean, re.IGNORECASE):
             return RoutedIntent(

@@ -10,19 +10,41 @@ logger = logging.getLogger("jarvis.computer.emergency_stop")
 
 
 class EmergencyStop:
-    """Thread-safe global emergency stop coordinator."""
+    """Thread-safe emergency stop coordinator (singleton by default, optionally isolated)."""
 
     _instance: Optional[EmergencyStop] = None
     _singleton_lock = threading.Lock()
 
-    def __new__(cls) -> EmergencyStop:
+    def __new__(
+        cls,
+        isolated: bool = False,
+        external_check: Optional[Callable[[], bool]] = None,
+    ) -> EmergencyStop:
+        if isolated:
+            inst = super().__new__(cls)
+            inst._initialized = False
+            return inst
+
         with cls._singleton_lock:
             if cls._instance is None:
                 cls._instance = super().__new__(cls)
-                cls._instance._stop_event = threading.Event()
-                cls._instance._listeners = []
-                cls._instance._lock = threading.Lock()
+                cls._instance._initialized = False
             return cls._instance
+
+    def __init__(
+        self,
+        isolated: bool = False,
+        external_check: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        if getattr(self, "_initialized", False):
+            if external_check is not None:
+                self._external_check = external_check
+            return
+        self._stop_event = threading.Event()
+        self._listeners: List[Callable[[str], None]] = []
+        self._lock = threading.Lock()
+        self._external_check = external_check
+        self._initialized = True
 
     def trigger(self, reason: str = "User triggered emergency stop") -> None:
         """Immediately activate emergency stop."""
@@ -43,7 +65,14 @@ class EmergencyStop:
 
     def is_stopped(self) -> bool:
         """Check whether emergency stop is currently active."""
-        return self._stop_event.is_set()
+        if self._stop_event.is_set():
+            return True
+        if self._external_check is not None:
+            try:
+                return bool(self._external_check())
+            except Exception:
+                return False
+        return False
 
     def register_listener(self, callback: Callable[[str], None]) -> None:
         """Register callback for emergency stop events."""
