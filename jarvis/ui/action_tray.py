@@ -34,6 +34,7 @@ class QuickActionTray(QFrame):
     open_settings = Signal()
     show_execution = Signal()
     show_scheduler = Signal()
+    show_monitoring = Signal()
     emergency_stop = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -147,6 +148,13 @@ class QuickActionTray(QFrame):
         self.btn_sched.setToolTip("Open Persistent One-Time & Recurring Scheduler")
         self.btn_sched.clicked.connect(self.show_scheduler.emit)
         layout.addWidget(self.btn_sched)
+
+        # 6.7. Proactive Monitoring Dashboard
+        self.btn_mon = QPushButton("🛡 MON")
+        self.btn_mon.setProperty("class", "trayBtn")
+        self.btn_mon.setToolTip("Open Proactive System & Alert Monitoring Dashboard")
+        self.btn_mon.clicked.connect(self.show_monitoring.emit)
+        layout.addWidget(self.btn_mon)
 
         # 7. Settings
         self.btn_settings = QPushButton("⚙ CFG")

@@ -173,6 +173,46 @@ class CommandRegistry:
             is_sensitive=False,
             allowed_params=["query"],
         ),
+        "create_monitor": IntentDefinition(
+            name="create_monitor",
+            description="Create a proactive system metric or application monitor",
+            is_sensitive=False,
+            allowed_params=["raw_query"],
+        ),
+        "list_alerts": IntentDefinition(
+            name="list_alerts",
+            description="List recent or active proactive monitoring alerts",
+            is_sensitive=False,
+        ),
+        "pause_monitor": IntentDefinition(
+            name="pause_monitor",
+            description="Pause an active monitor",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "resume_monitor": IntentDefinition(
+            name="resume_monitor",
+            description="Resume monitoring or enable a paused monitor",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "disable_monitor": IntentDefinition(
+            name="disable_monitor",
+            description="Disable an existing monitor",
+            is_sensitive=False,
+            allowed_params=["query"],
+        ),
+        "explain_alert": IntentDefinition(
+            name="explain_alert",
+            description="Provide grounded AI advisory explanation for an alert",
+            is_sensitive=False,
+            allowed_params=["alert_id"],
+        ),
+        "scheduler_health_summary": IntentDefinition(
+            name="scheduler_health_summary",
+            description="Summarize scheduled tasks status and recent failures",
+            is_sensitive=False,
+        ),
     }
 
     @classmethod

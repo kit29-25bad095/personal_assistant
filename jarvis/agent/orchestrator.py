@@ -201,6 +201,13 @@ class AgentOrchestrator:
                     "resume_schedule": "resume_schedule",
                     "disable_schedule": "disable_schedule",
                     "cancel_schedule": "cancel_schedule",
+                    "create_monitor": "create_monitor",
+                    "list_alerts": "list_alerts",
+                    "pause_monitor": "pause_monitor",
+                    "resume_monitor": "resume_monitor",
+                    "disable_monitor": "disable_monitor",
+                    "explain_alert": "explain_alert",
+                    "scheduler_health_summary": "scheduler_health_summary",
                     "start_developer_agent": "start_developer_agent",
                 }
                 action_name = action_map.get(tool_name)

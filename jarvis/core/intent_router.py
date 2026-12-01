@@ -192,6 +192,87 @@ class IntentRouter:
                     requires_confirmation=False,
                 )
 
+        # Check Monitoring Alerts Queries: "what alerts do i have", "show recent system alerts", "list alerts"
+        if re.search(
+            r"\b(?:what\s+alerts\s+do\s+i\s+have|show\s+(?:recent\s+)?(?:system\s+)?alerts|list\s+alerts|my\s+alerts)\b",
+            clean,
+            re.IGNORECASE,
+        ):
+            return RoutedIntent(
+                name="list_alerts",
+                confidence=0.96,
+                parameters={},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Explain Alert: "explain this alert", "explain alert alt_..."
+        exp_match = re.search(r"\bexplain\s+(?:this\s+)?alert(?:\s+(alt_[a-zA-Z0-9]+))?\b", clean, re.IGNORECASE)
+        if exp_match:
+            return RoutedIntent(
+                name="explain_alert",
+                confidence=0.95,
+                parameters={"alert_id": exp_match.group(1) or ""},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Scheduler Health Summary: "what happened to my scheduled tasks"
+        if re.search(r"\bwhat\s+happened\s+to\s+my\s+scheduled\s+tasks\b", clean, re.IGNORECASE):
+            return RoutedIntent(
+                name="scheduler_health_summary",
+                confidence=0.95,
+                parameters={},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Pause/Resume/Disable Monitor: "pause the memory monitor", "resume monitoring", "disable my battery monitor"
+        mon_ctrl_match = re.match(
+            r"^(pause|resume|enable|disable)\s+(?:the\s+|my\s+)?(?:(.+?)\s+)?(?:monitor|monitoring)\s*$",
+            clean,
+            re.IGNORECASE,
+        )
+        if mon_ctrl_match:
+            verb = mon_ctrl_match.group(1).lower()
+            target_desc = (mon_ctrl_match.group(2) or "").strip()
+            action_name = {
+                "pause": "pause_monitor",
+                "resume": "resume_monitor",
+                "enable": "resume_monitor",
+                "disable": "disable_monitor",
+            }[verb]
+            return RoutedIntent(
+                name=action_name,
+                confidence=0.95,
+                parameters={"query": target_desc, "raw_query": clean},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
+        # Check Create Monitor: "monitor my CPU usage", "alert me if my disk space becomes low", "tell me if this app stops responding"
+        if (
+            re.search(
+                r"^(?:please\s+)?(?:monitor|watch)\b|"
+                r"\balert\s+me\s+(?:if|when)\b|"
+                r"\btell\s+me\s+if\s+.+?\s+(?:stops\s+responding|freezes|crashes|exits)\b",
+                clean,
+                re.IGNORECASE,
+            )
+        ):
+            return RoutedIntent(
+                name="create_monitor",
+                confidence=0.95,
+                parameters={"raw_query": clean},
+                matched_phrase=clean,
+                is_sensitive=False,
+                requires_confirmation=False,
+            )
+
         # Check List Scheduled Tasks: "show my scheduled tasks", "list schedules", "my scheduled tasks"
         if re.search(
             r"\b(?:show|list|view|get)\s+(?:my\s+)?(?:scheduled\s+tasks|schedules|scheduled\s+jobs)\b|"

@@ -725,4 +725,203 @@ def register_standard_tools(tools: ToolRegistry, assistant: Any) -> None:
             )
         )
 
+    # 26. create_monitor (Phase T8)
+    def _create_monitor_handler(params: Dict[str, Any]) -> ToolResult:
+        raw_query = params.get("raw_query", "")
+        from jarvis.monitoring.nl_monitoring import parse_natural_monitor
+
+        parsed = parse_natural_monitor(raw_query)
+        if parsed.is_ambiguous:
+            msg = parsed.clarification_prompt or "What condition would you like me to monitor?"
+            return ToolResult(success=False, output=msg, error="ambiguous_monitor", metadata={"is_ambiguous": True})
+        if not parsed.is_valid:
+            return ToolResult(success=False, output="Could not understand monitor request.", error="invalid_monitor")
+
+        msvc = getattr(assistant, "monitoring_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Monitoring subsystem unavailable.", error="no_monitoring")
+
+        try:
+            mon = msvc.create_monitor(
+                name=parsed.name,
+                monitor_type=parsed.monitor_type,
+                metric=parsed.metric,
+                operator=parsed.operator,
+                threshold=parsed.threshold,
+                target=parsed.target,
+                severity=parsed.severity,
+                opt_in_confirmed=parsed.opt_in_confirmed,
+            )
+            return ToolResult(
+                success=True,
+                output=(
+                    f"Proactive monitor [{mon.monitor_id}] created:\n"
+                    f"• Rule: {parsed.summary}\n"
+                    f"• Severity: {mon.severity.value} | Policy: {mon.action_policy}"
+                ),
+                metadata={"monitor_id": mon.monitor_id},
+            )
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Monitor blocked by policy: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="create_monitor",
+            description="Create a proactive system metric or opted-in application monitor.",
+            input_schema={"raw_query": {"type": "str", "required": True}},
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_create_monitor_handler,
+        )
+    )
+
+    # 27. list_alerts
+    def _list_alerts_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "monitoring_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Monitoring subsystem unavailable.", error="no_monitoring")
+        alerts = msvc.list_alerts(limit=10)
+        if not alerts:
+            return ToolResult(success=True, output="You have no recent monitoring alerts, Sir. Systems nominal.")
+        lines = ["Recent Monitoring Alerts:"]
+        for a in alerts:
+            lines.append(
+                f"• [{a.alert_id}] ({a.severity.value}) {a.title} | Status: {a.status.value} | Observed: {a.observed_value}"
+            )
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(alerts)})
+
+    tools.register(
+        ToolDefinition(
+            name="list_alerts",
+            description="List active and recent system/application monitoring alerts.",
+            input_schema={},
+            output_schema={"alerts": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_list_alerts_handler,
+        )
+    )
+
+    # 28-30. Monitor Lifecycle Helpers (pause/resume/disable)
+    def _monitor_ctrl_factory(action: str) -> Callable[[Dict[str, Any]], ToolResult]:
+        def _handler(params: Dict[str, Any]) -> ToolResult:
+            msvc = getattr(assistant, "monitoring_service", None)
+            if msvc is None:
+                return ToolResult(success=False, output="Monitoring subsystem unavailable.", error="no_monitoring")
+            query = (params.get("query") or "").lower().strip()
+            monitors = msvc.list_monitors(limit=100)
+            if not monitors:
+                return ToolResult(success=False, output="No monitors are currently configured.", error="not_found")
+            matched = monitors
+            if query:
+                tokens = [t for t in re.findall(r"\w+", query) if t not in ("the", "my", "monitor")]
+                matched = [
+                    m for m in monitors
+                    if any(tok in f"{m.monitor_id} {m.name} {m.metric} {m.target}".lower() for tok in tokens)
+                ]
+            if not matched:
+                return ToolResult(success=False, output=f"No monitor matching '{query}' was found.", error="not_found")
+
+            changed = []
+            for m in matched:
+                try:
+                    if action == "pause":
+                        msvc.pause_monitor(m.monitor_id)
+                    elif action == "resume":
+                        msvc.resume_monitor(m.monitor_id)
+                    elif action == "disable":
+                        msvc.disable_monitor(m.monitor_id)
+                    changed.append(f"{m.name} [{m.monitor_id}]")
+                except Exception:
+                    pass
+            if not changed:
+                return ToolResult(success=False, output=f"No eligible monitor could be {action}d.")
+            return ToolResult(success=True, output=f"Monitor(s) {action}d: {', '.join(changed)}.")
+        return _handler
+
+    for act_name, desc in (
+        ("pause_monitor", "Pause matching proactive monitor(s)."),
+        ("resume_monitor", "Resume or enable matching proactive monitor(s)."),
+        ("disable_monitor", "Disable matching proactive monitor(s)."),
+    ):
+        tools.register(
+            ToolDefinition(
+                name=act_name,
+                description=desc,
+                input_schema={"query": {"type": "str", "required": False}, "raw_query": {"type": "str", "required": False}},
+                output_schema={"message": {"type": "str"}},
+                risk_level=RiskLevel.REVERSIBLE,
+                is_read_only=False,
+                is_reversible=True,
+                handler=_monitor_ctrl_factory(act_name.split("_")[0]),
+            )
+        )
+
+    # 31. explain_alert (Grounded AI Advisory)
+    def _explain_alert_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "monitoring_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Monitoring subsystem unavailable.", error="no_monitoring")
+        alert_id = (params.get("alert_id") or "").strip()
+        if not alert_id:
+            recent = msvc.list_alerts(limit=1)
+            if not recent:
+                return ToolResult(success=True, output="There are no alerts to explain currently, Sir.")
+            alert_id = recent[0].alert_id
+        try:
+            adv = msvc.explain_alert(alert_id, prepare_plan=True)
+            facts_str = "\n".join(f"  - {f}" for f in adv.observed_facts)
+            sugg_str = "\n".join(f"  - {s}" for s in adv.suggested_actions)
+            text = (
+                f"Advisory Analysis (Observed vs. Inferred):\n"
+                f"Observed Facts:\n{facts_str}\n"
+                f"{adv.inferred_explanation}\n"
+                f"Suggested Advisory Actions (No automatic changes made):\n{sugg_str}"
+            )
+            return ToolResult(success=True, output=text, metadata={"alert_id": alert_id})
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Could not explain alert: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="explain_alert",
+            description="Provide grounded AI advisory explanation and suggestions for a monitoring alert.",
+            input_schema={"alert_id": {"type": "str", "required": False}},
+            output_schema={"analysis": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_explain_alert_handler,
+        )
+    )
+
+    # 32. scheduler_health_summary
+    def _sched_health_handler(params: Dict[str, Any]) -> ToolResult:
+        svc = getattr(assistant, "scheduler_service", None)
+        if svc is None:
+            return ToolResult(success=False, output="Scheduler subsystem unavailable.", error="no_scheduler")
+        schedules = svc.list_schedules(limit=25)
+        if not schedules:
+            return ToolResult(success=True, output="You have no scheduled tasks recorded, Sir.")
+        lines = ["Scheduled Task Health Summary:"]
+        for s in schedules:
+            err = f" | Last Error: {s.last_error}" if s.last_error else ""
+            lines.append(
+                f"• {s.name} [{s.status.value}]: Executions={s.execution_count}, Missed={s.missed_count}, Failures={s.failure_count}{err}"
+            )
+        return ToolResult(success=True, output="\n".join(lines))
+
+    tools.register(
+        ToolDefinition(
+            name="scheduler_health_summary",
+            description="Summarize status, missed runs, and failures of scheduled tasks.",
+            input_schema={},
+            output_schema={"summary": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_sched_health_handler,
+        )
+    )
+
     logger.info(f"Registered {len(tools.list_tool_names())} standard tools in ToolRegistry.")

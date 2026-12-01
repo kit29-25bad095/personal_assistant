@@ -193,6 +193,22 @@ class JarvisAssistant:
         )
         self.scheduler_service.start()
 
+        # Proactive Monitoring & Intelligence Subsystem (Phase T8)
+        from jarvis.monitoring.monitoring_service import MonitoringService
+        self.monitoring_service = MonitoringService(
+            db=self.db,
+            planner=self.planner,
+            execution_manager=self.execution_manager,
+            execution_events=self.execution_manager.events,
+            schedule_events=self.scheduler_service.events,
+            allowed_apps=self.config.allowed_app_names,
+            emergency_stop=self.emergency_stop,
+            on_hud_notify=self._handle_monitoring_notification,
+            on_voice_speak=lambda msg: self.synthesizer.speak(msg, async_mode=True),
+            is_voice_speaking=lambda: bool(self.synthesizer.is_speaking),
+        )
+        self.monitoring_service.start()
+
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
             context_builder=self.context_builder,
@@ -217,6 +233,11 @@ class JarvisAssistant:
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""
+        if hasattr(self, "monitoring_service") and self.monitoring_service is not None:
+            try:
+                self.monitoring_service.stop(timeout=3.0)
+            except Exception as e:
+                logger.debug(f"Error stopping monitoring service: {e}")
         if hasattr(self, "scheduler_service") and self.scheduler_service is not None:
             try:
                 self.scheduler_service.stop(timeout=3.0)
@@ -243,6 +264,14 @@ class JarvisAssistant:
                     self.computer.screenshot_service.cleanup_all()
             except Exception as e:
                 logger.debug(f"Error stopping computer controller: {e}")
+
+    def _handle_monitoring_notification(self, payload: Dict[str, Any]) -> None:
+        """Forward proactive monitoring alert locally to UI notification listeners."""
+        for listener in list(self.notification_listeners):
+            try:
+                listener(payload)
+            except Exception as exc:
+                logger.error(f"Monitoring notification listener error: {exc}")
 
     def _handle_reminder_due(self, reminder: Dict[str, Any]) -> None:
         """Process a due reminder: trigger voice alert and notify UI listeners."""

@@ -260,6 +260,11 @@ class JarvisMainWindow(QMainWindow):
         btn_scheduler.clicked.connect(self._open_scheduler_monitor)
         left_layout.addWidget(btn_scheduler)
 
+        btn_monitoring = QPushButton("PROACTIVE MONITOR")
+        btn_monitoring.setObjectName("actionBtn")
+        btn_monitoring.clicked.connect(self._open_monitoring_dashboard)
+        left_layout.addWidget(btn_monitoring)
+
         btn_settings = QPushButton("SYSTEM SETTINGS")
         btn_settings.setObjectName("actionBtn")
         btn_settings.clicked.connect(self._open_settings)
@@ -387,6 +392,16 @@ class JarvisMainWindow(QMainWindow):
         from jarvis.ui.scheduler_panel import SchedulerMonitorDialog
         dlg = SchedulerMonitorDialog(
             self.assistant.scheduler_service,
+            execution_manager=self.assistant.execution_manager,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _open_monitoring_dashboard(self) -> None:
+        from jarvis.ui.monitoring_panel import MonitoringDashboardDialog
+        dlg = MonitoringDashboardDialog(
+            self.assistant.monitoring_service,
+            scheduler_service=self.assistant.scheduler_service,
             execution_manager=self.assistant.execution_manager,
             parent=self,
         )

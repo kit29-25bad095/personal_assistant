@@ -194,6 +194,7 @@ class JarvisCompanionWindow(QWidget):
         self.action_tray.show_reminders.connect(self._show_reminders)
         self.action_tray.show_execution.connect(self._open_execution_monitor)
         self.action_tray.show_scheduler.connect(self._open_scheduler_monitor)
+        self.action_tray.show_monitoring.connect(self._open_monitoring_dashboard)
         self.action_tray.expand_hud.connect(self.expand_to_full_hud)
         self.action_tray.open_settings.connect(self._open_settings)
         self.action_tray.emergency_stop.connect(self._emergency_stop)
@@ -337,6 +338,17 @@ class JarvisCompanionWindow(QWidget):
         from jarvis.ui.scheduler_panel import SchedulerMonitorDialog
         dlg = SchedulerMonitorDialog(
             self.assistant.scheduler_service,
+            execution_manager=self.assistant.execution_manager,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _open_monitoring_dashboard(self) -> None:
+        """Open the Proactive System, App, and Execution Monitoring Dashboard."""
+        from jarvis.ui.monitoring_panel import MonitoringDashboardDialog
+        dlg = MonitoringDashboardDialog(
+            self.assistant.monitoring_service,
+            scheduler_service=self.assistant.scheduler_service,
             execution_manager=self.assistant.execution_manager,
             parent=self,
         )
