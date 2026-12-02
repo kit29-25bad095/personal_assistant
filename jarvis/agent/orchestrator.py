@@ -250,21 +250,26 @@ class AgentOrchestrator:
             user_query=raw_text,
             target_language=resp_lang,
             tool_catalog_prompt=tool_catalog,
+            session_id=session_id,
         )
 
         active_provider_key = self.get_active_provider_name()
         provider = self.providers.get(active_provider_key, self.providers.get("mock"))
 
-        llm_resp: LLMResponse = provider.generate(
-            prompt=raw_text,
-            system_prompt=ctx.system_prompt,
-            history=ctx.dialogue_history,
-            target_language=resp_lang,
-        )
+        try:
+            llm_resp: LLMResponse = provider.generate(
+                prompt=raw_text,
+                system_prompt=ctx.system_prompt,
+                history=ctx.dialogue_history,
+                target_language=resp_lang,
+            )
+            final_text = llm_resp.text if llm_resp.success else ""
+        except Exception as exc:
+            logger.warning(f"Provider '{active_provider_key}' raised error; falling back to local mock: {exc}")
+            final_text = ""
 
         # Fallback to local rule-based if primary provider failed
-        final_text = llm_resp.text
-        if not llm_resp.success or not final_text:
+        if not final_text:
             mock_provider = self.providers.get("mock")
             if mock_provider:
                 rule_resp = mock_provider.generate(
@@ -274,6 +279,7 @@ class AgentOrchestrator:
                     target_language=resp_lang,
                 )
                 final_text = rule_resp.text
+                active_provider_key = "mock"
 
         # STAGE 7: Persistence & Reporting
         self.conv_manager.record_assistant_message(

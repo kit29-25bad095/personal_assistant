@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent.resolve()))
 
 from jarvis.config import JarvisConfig, get_default_config
 from jarvis.core.assistant import JarvisAssistant
+from jarvis.core.lifecycle import SingleInstanceGuard
 from jarvis.languages.registry import LanguageRegistry
 from jarvis.ui.main_window import run_cli_hud, run_gui
 from jarvis.utils.diagnostics import get_audio_devices, get_system_vitals
@@ -68,6 +69,11 @@ def parse_arguments() -> argparse.Namespace:
         "--check",
         action="store_true",
         help="Run self-diagnostic checks on database, models, and subroutines",
+    )
+    parser.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="Allow launching a second GUI instance even if the instance lock is held",
     )
     return parser.parse_args()
 
@@ -125,9 +131,18 @@ def run_diagnostics(assistant: JarvisAssistant) -> int:
     print(f"[+] Action Confirmation Gate: {'ENABLED' if assistant.config.require_confirmation else 'DISABLED'}")
     print(f"[+] Whitelisted Applications: {len(assistant.config.allowed_app_names)} approved binaries")
 
-    # 7. GUI Framework
+    # 7. GUI Framework & Unified Lifecycle Snapshot
     gui_status = "PySide6 Ready" if PYSIDE6_AVAILABLE else "PySide6 not installed (CLI HUD fallback active)"
     print(f"[+] Graphical Subsystem: {gui_status}")
+
+    diag = assistant.get_system_diagnostics(probe_providers=False)
+    print(
+        f"[+] Integrated Subsystems: State={diag['lifecycle_state']} | "
+        f"Tools={diag['subsystems']['planner']['tool_count']} | "
+        f"Scheduler={diag['subsystems']['scheduler']['status']} | "
+        f"Monitoring={diag['subsystems']['monitoring']['status']} | "
+        f"AuditChain={'INTACT' if diag['subsystems']['security']['audit_chain_intact'] else 'CHECK'}"
+    )
 
     print("=" * 65)
     print("All diagnostic routines executed.\n")
@@ -138,28 +153,41 @@ def main() -> int:
     setup_logging(log_file="data/logs/jarvis.log")
     args = parse_arguments()
     config = get_default_config()
+
+    instance_guard: SingleInstanceGuard | None = None
+    will_launch_gui = not (args.check or args.query or args.cli) and (args.gui or PYSIDE6_AVAILABLE)
+    if will_launch_gui and not args.allow_multiple:
+        instance_guard = SingleInstanceGuard()
+        if not instance_guard.acquire():
+            print("[JARVIS] Another desktop instance is already running (pass --allow-multiple to override).")
+            return 1
+
     assistant = JarvisAssistant(config)
+    try:
+        if args.check:
+            return run_diagnostics(assistant)
 
-    if args.check:
-        return run_diagnostics(assistant)
+        if args.query:
+            resp = assistant.process(args.query)
+            print(f"\n[JARVIS ({resp.response_language.upper()})]: {resp.text}\n")
+            if args.speak:
+                assistant.synthesizer.speak(resp.text, language=resp.response_language, async_mode=False)
+            return 0
 
-    if args.query:
-        resp = assistant.process(args.query)
-        print(f"\n[JARVIS ({resp.response_language.upper()})]: {resp.text}\n")
-        if args.speak:
-            assistant.synthesizer.speak(resp.text, language=resp.response_language, async_mode=False)
-        return 0
+        if args.cli:
+            run_cli_hud(assistant)
+            return 0
 
-    if args.cli:
+        if args.gui or PYSIDE6_AVAILABLE:
+            return run_gui(assistant)
+
+        # Default fallback when PySide6 is not installed
         run_cli_hud(assistant)
         return 0
-
-    if args.gui or PYSIDE6_AVAILABLE:
-        return run_gui(assistant)
-
-    # Default fallback when PySide6 is not installed
-    run_cli_hud(assistant)
-    return 0
+    finally:
+        assistant.stop()
+        if instance_guard is not None:
+            instance_guard.release()
 
 
 if __name__ == "__main__":

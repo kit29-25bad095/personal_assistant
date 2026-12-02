@@ -213,3 +213,20 @@ class ExecutionManager:
     def list_tasks(self, state: Optional[TaskState] = None, limit: int = 50) -> List[TaskExecutionRecord]:
         """List tasks with optional state filter."""
         return self.repository.list_tasks(state=state, limit=limit)
+
+    def stop(self, timeout: float = 3.0) -> None:
+        """Gracefully pause active engines and join background execution threads."""
+        with self._lock:
+            engines = list(self._active_engines.values())
+            threads = list(self._active_threads.values())
+
+        for engine in engines:
+            try:
+                if hasattr(engine, "pause"):
+                    engine.pause()
+            except Exception as exc:
+                logger.debug(f"ExecutionEngine pause note during stop: {exc}")
+
+        for t in threads:
+            if t.is_alive():
+                t.join(timeout=max(0.1, timeout))

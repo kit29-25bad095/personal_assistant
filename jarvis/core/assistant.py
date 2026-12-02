@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -30,6 +31,12 @@ from jarvis.core.command_registry import CommandRegistry
 from jarvis.core.conversation_manager import ConversationManager
 from jarvis.core.date_parser import parse_reminder_expression
 from jarvis.core.intent_router import IntentRouter, RoutedIntent
+from jarvis.core.lifecycle import (
+    LifecycleState,
+    LifecycleTracker,
+    collect_system_diagnostics,
+    correlation_scope,
+)
 from jarvis.core.reminder_scheduler import ReminderScheduler
 from jarvis.languages.policies import LanguagePolicyManager, LanguagePolicyResult
 from jarvis.languages.registry import LanguageInfo, LanguageRegistry
@@ -73,6 +80,8 @@ class JarvisAssistant:
 
     def __init__(self, config: Optional[JarvisConfig] = None) -> None:
         self.config = config or get_default_config()
+        self._lifecycle = LifecycleTracker()
+        self._stop_lock = threading.Lock()
 
         # Database & Memory
         self.db = DatabaseManager(self.config.db_path)
@@ -195,6 +204,7 @@ class JarvisAssistant:
             isolated=True,
             external_check=lambda: self.computer.safety_policy.is_emergency_stopped,
         )
+        self.emergency_stop.register_listener(lambda _reason: self.computer.emergency_stop())
         self.authorization_service = CentralAuthorizationService(
             db=self.db,
             emergency_stop=self.emergency_stop,
@@ -282,65 +292,105 @@ class JarvisAssistant:
             max_input_length=8000,
             authorization_service=self.authorization_service,
         )
+        self._lifecycle.transition(LifecycleState.READY)
+
+    @property
+    def lifecycle_state(self) -> LifecycleState:
+        """Current assistant lifecycle state."""
+        return self._lifecycle.state
+
+    def get_system_diagnostics(self, probe_providers: bool = False) -> Dict[str, Any]:
+        """Collect unified diagnostics across all T0-T11 subsystems."""
+        return collect_system_diagnostics(self, probe_providers=probe_providers)
 
     def register_notification_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
-        """Register a callback (e.g. GUI signal) for real-time due reminders."""
+        """Register a callback (e.g. GUI signal) for real-time due reminders and system alerts."""
         if listener not in self.notification_listeners:
             self.notification_listeners.append(listener)
 
+    def unregister_notification_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
+        """Unregister a previously registered notification callback idempotently."""
+        try:
+            self.notification_listeners.remove(listener)
+        except ValueError:
+            pass
+
     def execute_plan(self, plan: Any, execute_async: bool = False) -> Any:
         """Execute a validated TaskPlan through the durable execution engine."""
-        return self.execution_manager.submit_plan(plan, execute_async=execute_async)
+        if not self._lifecycle.is_accepting_work():
+            raise RuntimeError(
+                f"Cannot execute plan while assistant lifecycle is '{self._lifecycle.state.value}'."
+            )
+        with correlation_scope(prefix="exec"):
+            return self.execution_manager.submit_plan(plan, execute_async=execute_async)
 
     def stop(self) -> None:
-        """Cleanly shutdown background services."""
-        if hasattr(self, "integration_service") and self.integration_service is not None:
+        """Cleanly and idempotently shutdown all background services in dependency order."""
+        with self._stop_lock:
+            if self._lifecycle.state in (LifecycleState.STOPPING, LifecycleState.STOPPED):
+                return
+            self._lifecycle.transition(LifecycleState.STOPPING)
+
             try:
-                self.integration_service.stop(timeout=3.0)
-            except Exception as e:
-                logger.debug(f"Error stopping integration service: {e}")
-        if hasattr(self, "memory_service") and self.memory_service is not None:
-            try:
-                self.memory_service.stop(timeout=3.0)
-            except Exception as e:
-                logger.debug(f"Error stopping memory service: {e}")
-        if hasattr(self, "monitoring_service") and self.monitoring_service is not None:
-            try:
-                self.monitoring_service.stop(timeout=3.0)
-            except Exception as e:
-                logger.debug(f"Error stopping monitoring service: {e}")
-        if hasattr(self, "scheduler_service") and self.scheduler_service is not None:
-            try:
-                self.scheduler_service.stop(timeout=3.0)
-            except Exception as e:
-                logger.debug(f"Error stopping scheduler service: {e}")
-        if hasattr(self, "scheduler"):
-            self.scheduler.stop()
-        if hasattr(self, "audio_worker") and self.audio_worker is not None:
-            try:
-                self.audio_worker.stop_recording()
-            except Exception as e:
-                logger.debug(f"Error stopping audio worker: {e}")
-        if hasattr(self, "synthesizer") and self.synthesizer is not None:
-            try:
-                self.synthesizer.stop_speaking()
-            except Exception as e:
-                logger.debug(f"Error stopping speech synthesizer: {e}")
-        if hasattr(self, "voice_state") and self.voice_state is not None:
-            self.voice_state.force_state(VoiceState.IDLE)
-        if hasattr(self, "computer") and self.computer is not None:
-            try:
-                self.computer.emergency_stop()
-                if hasattr(self.computer, "screenshot_service"):
-                    self.computer.screenshot_service.cleanup_all()
-            except Exception as e:
-                logger.debug(f"Error stopping computer controller: {e}")
+                if hasattr(self, "integration_service") and self.integration_service is not None:
+                    try:
+                        self.integration_service.stop(timeout=3.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping integration service: {e}")
+                if hasattr(self, "memory_service") and self.memory_service is not None:
+                    try:
+                        self.memory_service.stop(timeout=3.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping memory service: {e}")
+                if hasattr(self, "monitoring_service") and self.monitoring_service is not None:
+                    try:
+                        self.monitoring_service.stop(timeout=3.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping monitoring service: {e}")
+                if hasattr(self, "scheduler_service") and self.scheduler_service is not None:
+                    try:
+                        self.scheduler_service.stop(timeout=3.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping scheduler service: {e}")
+                if hasattr(self, "scheduler") and self.scheduler is not None:
+                    try:
+                        self.scheduler.stop()
+                    except Exception as e:
+                        logger.debug(f"Error stopping reminder scheduler: {e}")
+                if hasattr(self, "execution_manager") and self.execution_manager is not None:
+                    try:
+                        self.execution_manager.stop(timeout=2.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping execution manager: {e}")
+                if hasattr(self, "audio_worker") and self.audio_worker is not None:
+                    try:
+                        self.audio_worker.stop_recording()
+                    except Exception as e:
+                        logger.debug(f"Error stopping audio worker: {e}")
+                if hasattr(self, "synthesizer") and self.synthesizer is not None:
+                    try:
+                        self.synthesizer.stop_speaking()
+                    except Exception as e:
+                        logger.debug(f"Error stopping speech synthesizer: {e}")
+                if hasattr(self, "voice_state") and self.voice_state is not None:
+                    self.voice_state.force_state(VoiceState.IDLE)
+                if hasattr(self, "computer") and self.computer is not None:
+                    try:
+                        self.computer.emergency_stop()
+                        if hasattr(self.computer, "screenshot_service"):
+                            self.computer.screenshot_service.cleanup_all()
+                    except Exception as e:
+                        logger.debug(f"Error stopping computer controller: {e}")
+            finally:
+                self._lifecycle.transition(LifecycleState.STOPPED)
 
     def _handle_monitoring_notification(self, payload: Dict[str, Any]) -> None:
         """Forward proactive monitoring alert locally to UI notification listeners."""
+        enriched = dict(payload)
+        enriched.setdefault("kind", "monitoring_alert")
         for listener in list(self.notification_listeners):
             try:
-                listener(payload)
+                listener(enriched)
             except Exception as exc:
                 logger.error(f"Monitoring notification listener error: {exc}")
 
@@ -358,9 +408,11 @@ class JarvisAssistant:
         except Exception as exc:
             logger.error(f"Speech announcement failed for reminder #{reminder.get('id')}: {exc}")
 
-        for listener in self.notification_listeners:
+        enriched = dict(reminder)
+        enriched.setdefault("kind", "reminder")
+        for listener in list(self.notification_listeners):
             try:
-                listener(reminder)
+                listener(enriched)
             except Exception as exc:
                 logger.error(f"Notification listener error: {exc}")
 
@@ -415,39 +467,51 @@ class JarvisAssistant:
         language: str = "en",
     ) -> AssistantResult:
         """Generate a structured, validated TaskPlan from an objective without executing it."""
-        task_plan = self.planner.plan_objective(
-            raw_objective=objective,
-            context=context,
-            language_code=language,
-        )
+        if not self._lifecycle.is_accepting_work():
+            return AssistantResult(
+                text=f"Cannot create plan: assistant is currently '{self._lifecycle.state.value}'.",
+                response_language=language,
+                detected_language=language,
+                confidence=1.0,
+                is_code_switched=False,
+                action_executed="lifecycle_rejected",
+            )
 
-        # Build formatted presentation for UI & user
-        lines = [
-            f"📋 **JARVIS PLAN PROPOSAL: {task_plan.summary}**",
-            f"• **Status**: `{task_plan.status.value}` | **Overall Risk**: `{task_plan.risk_summary.overall_risk.value}`",
-            f"• **Approval Required**: {'YES' if task_plan.risk_summary.approval_required else 'NO'}",
-            f"• **Expected Final Outcome**: {task_plan.expected_final_outcome}",
-            "\n**Planned Steps:**",
-        ]
-        for s in task_plan.steps:
-            dep_str = f" (after {', '.join(s.dependencies)})" if s.dependencies else ""
-            appr_str = " ⚠️ [Requires Approval]" if s.requires_approval else ""
-            lines.append(f"{s.sequence}. **{s.title}** [{s.tool_name or 'unassigned'}]{dep_str}{appr_str} - {s.expected_outcome}")
+        with correlation_scope(prefix="plan") as cid:
+            task_plan = self.planner.plan_objective(
+                raw_objective=objective,
+                context=context,
+                language_code=language,
+            )
 
-        if task_plan.validation_result and task_plan.validation_result.warnings:
-            lines.append(f"\n⚠️ **Warnings**: {', '.join(task_plan.validation_result.warnings)}")
+            # Build formatted presentation for UI & user
+            lines = [
+                f"📋 **JARVIS PLAN PROPOSAL: {task_plan.summary}**",
+                f"• **Status**: `{task_plan.status.value}` | **Overall Risk**: `{task_plan.risk_summary.overall_risk.value}`",
+                f"• **Approval Required**: {'YES' if task_plan.risk_summary.approval_required else 'NO'}",
+                f"• **Expected Final Outcome**: {task_plan.expected_final_outcome}",
+                "\n**Planned Steps:**",
+            ]
+            for s in task_plan.steps:
+                dep_str = f" (after {', '.join(s.dependencies)})" if s.dependencies else ""
+                appr_str = " ⚠️ [Requires Approval]" if s.requires_approval else ""
+                lines.append(f"{s.sequence}. **{s.title}** [{s.tool_name or 'unassigned'}]{dep_str}{appr_str} - {s.expected_outcome}")
 
-        reply_text = "\n".join(lines)
-        return AssistantResult(
-            text=reply_text,
-            response_language=language,
-            detected_language=language,
-            confidence=1.0,
-            is_code_switched=False,
-            requires_confirmation=task_plan.risk_summary.approval_required,
-            plan=task_plan,
-            action_executed="task_plan_generated",
-        )
+            if task_plan.validation_result and task_plan.validation_result.warnings:
+                lines.append(f"\n⚠️ **Warnings**: {', '.join(task_plan.validation_result.warnings)}")
+
+            reply_text = "\n".join(lines)
+            return AssistantResult(
+                text=reply_text,
+                response_language=language,
+                detected_language=language,
+                confidence=1.0,
+                is_code_switched=False,
+                requires_confirmation=task_plan.risk_summary.approval_required,
+                plan=task_plan,
+                action_executed="task_plan_generated",
+                metadata={"correlation_id": cid},
+            )
 
     def process(
         self,
@@ -456,6 +520,31 @@ class JarvisAssistant:
         force_language: Optional[str] = None,
     ) -> AssistantResult:
         """End-to-end execution pipeline for text or audio input."""
+        if not self._lifecycle.is_accepting_work():
+            return AssistantResult(
+                text=f"Assistant lifecycle is '{self._lifecycle.state.value}'; cannot process request.",
+                response_language=force_language or "en",
+                detected_language=force_language or "en",
+                confidence=1.0,
+                is_code_switched=False,
+                action_executed="lifecycle_rejected",
+            )
+
+        with correlation_scope(prefix="req") as cid:
+            return self._process_with_correlation(
+                user_input=user_input,
+                session_id=session_id,
+                force_language=force_language,
+                correlation_id=cid,
+            )
+
+    def _process_with_correlation(
+        self,
+        user_input: str | Path,
+        session_id: str,
+        force_language: Optional[str],
+        correlation_id: str,
+    ) -> AssistantResult:
         # 1. Speech Recognition / Text Input Pipeline
         is_audio = isinstance(user_input, Path) or (
             isinstance(user_input, str)
@@ -507,15 +596,34 @@ class JarvisAssistant:
         if hasattr(self, "voice_state"):
             self.voice_state.force_state(VoiceState.PROCESSING)
 
-        orch_res = self.orchestrator.process(
-            user_query=active_query,
-            session_id=session_id,
-            force_language=force_language,
-            detected_language=detected_lang,
-            confidence=confidence,
-            is_code_switched=is_code_switched,
-            secondary_language=sec_lang,
-        )
+        try:
+            orch_res = self.orchestrator.process(
+                user_query=active_query,
+                session_id=session_id,
+                force_language=force_language,
+                detected_language=detected_lang,
+                confidence=confidence,
+                is_code_switched=is_code_switched,
+                secondary_language=sec_lang,
+            )
+        except Exception as exc:
+            self._lifecycle.record_error(
+                subsystem="orchestrator",
+                message=str(exc),
+                code="ORCHESTRATOR_PROCESS_ERROR",
+                correlation_id=correlation_id,
+            )
+            if hasattr(self, "voice_state"):
+                self.voice_state.force_state(VoiceState.IDLE)
+            return AssistantResult(
+                text="I encountered an internal processing issue while handling that request, Sir. Core subsystems remain online.",
+                response_language=force_language or "en",
+                detected_language=detected_lang,
+                confidence=confidence,
+                is_code_switched=is_code_switched,
+                action_executed="error_recovered",
+                metadata={"correlation_id": correlation_id, "error_code": "ORCHESTRATOR_PROCESS_ERROR"},
+            )
 
         if hasattr(self, "voice_state"):
             if orch_res.requires_confirmation:
@@ -523,6 +631,8 @@ class JarvisAssistant:
             else:
                 self.voice_state.force_state(VoiceState.IDLE)
 
+        meta = dict(orch_res.metadata) if orch_res.metadata else {}
+        meta.setdefault("correlation_id", correlation_id)
         return AssistantResult(
             text=orch_res.text,
             response_language=orch_res.response_language,
@@ -533,7 +643,7 @@ class JarvisAssistant:
             pending_action=orch_res.pending_action,
             action_executed=orch_res.action_executed,
             provider_name=orch_res.provider_name,
-            metadata=orch_res.metadata,
+            metadata=meta,
         )
 
     # -------------------------------------------------------------------------

@@ -78,7 +78,8 @@ class JarvisCompanionWindow(QWidget):
 
         # Connect reminder signal for thread-safe GUI updates
         self.reminder_signal.connect(self._on_reminder_triggered)
-        self.assistant.register_notification_listener(lambda r: self.reminder_signal.emit(r))
+        self._notification_cb = lambda r: self.reminder_signal.emit(r)
+        self.assistant.register_notification_listener(self._notification_cb)
 
         # Position window with monitor-aware bounds clamping
         self._apply_initial_position()
@@ -369,6 +370,7 @@ class JarvisCompanionWindow(QWidget):
             self.assistant.authorization_service,
             execution_manager=self.assistant.execution_manager,
             integration_service=self.assistant.integration_service,
+            diagnostics_provider=self.assistant.get_system_diagnostics,
             parent=self,
         )
         dlg.exec()
@@ -407,7 +409,13 @@ class JarvisCompanionWindow(QWidget):
             self.main_hud_window.activateWindow()
 
     def _on_reminder_triggered(self, reminder: dict) -> None:
-        """Triggered from background reminder scheduler thread via Qt signal."""
+        """Triggered from background scheduler or monitoring thread via Qt signal."""
+        kind = reminder.get("kind", "reminder")
+        if kind == "monitoring_alert":
+            severity = str(reminder.get("severity", "INFO")).upper()
+            title = reminder.get("title") or reminder.get("message") or "System Alert"
+            self.state_manager.trigger_alert(f"MON [{severity}]: {title}", duration_seconds=6.0)
+            return
         msg = reminder.get("message", "Scheduled task")
         is_od = reminder.get("is_overdue", False)
         prefix = "OVERDUE" if is_od else "DUE"
@@ -415,6 +423,8 @@ class JarvisCompanionWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         """Ensure clean resource shutdown."""
+        if hasattr(self.assistant, "unregister_notification_listener") and hasattr(self, "_notification_cb"):
+            self.assistant.unregister_notification_listener(self._notification_cb)
         if hasattr(self.assistant, "stop"):
             self.assistant.stop()
         super().closeEvent(event)

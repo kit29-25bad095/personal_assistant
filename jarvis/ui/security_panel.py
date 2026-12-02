@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Callable, Dict, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -33,12 +33,14 @@ class SecurityCenterDialog(QDialog):
         *,
         execution_manager: Optional[Any] = None,
         integration_service: Optional[Any] = None,
+        diagnostics_provider: Optional[Callable[[], Dict[str, Any]]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.auth = authorization_service
         self.execution_manager = execution_manager
         self.integration_service = integration_service
+        self.diagnostics_provider = diagnostics_provider
         self.setWindowTitle("JARVIS // UNIFIED SECURITY CENTER")
         self.resize(1040, 680)
         self._apply_theme()
@@ -204,6 +206,21 @@ class SecurityCenterDialog(QDialog):
         au_layout.addWidget(self.audit_table)
         self.tabs.addTab(tab_audit, "Security Events & Denials")
 
+        # Tab 4: Unified System Diagnostics (Phase T12 — added when diagnostics_provider is supplied)
+        if self.diagnostics_provider is not None:
+            tab_diag = QWidget()
+            diag_layout = QVBoxLayout(tab_diag)
+            self.diag_text = QTextEdit()
+            self.diag_text.setReadOnly(True)
+            diag_layout.addWidget(self.diag_text)
+            diag_btn_row = QHBoxLayout()
+            btn_refresh_diag = QPushButton("REFRESH DIAGNOSTICS")
+            btn_refresh_diag.clicked.connect(self._load_data)
+            diag_btn_row.addWidget(btn_refresh_diag)
+            diag_btn_row.addStretch()
+            diag_layout.addLayout(diag_btn_row)
+            self.tabs.addTab(tab_diag, "System Diagnostics")
+
         layout.addWidget(self.tabs)
 
     def _load_data(self) -> None:
@@ -257,6 +274,40 @@ class SecurityCenterDialog(QDialog):
             self.approvals_table.setItem(row, 4, QTableWidgetItem(tok.resource or "*"))
 
         self._load_audits()
+        self._load_diagnostics()
+
+    def _load_diagnostics(self) -> None:
+        if not hasattr(self, "diag_text"):
+            return
+        if self.diagnostics_provider is None:
+            self.diag_text.setPlainText(
+                "Unified System Diagnostics provider not attached for this dialog session."
+            )
+            return
+        try:
+            snap = self.diagnostics_provider()
+        except Exception as exc:
+            self.diag_text.setPlainText(f"Diagnostics query error: {exc}")
+            return
+
+        subs = snap.get("subsystems", {})
+        lines = [
+            f"Lifecycle State: {snap.get('lifecycle_state', 'UNKNOWN')} (Uptime: {snap.get('uptime_seconds', 0)}s)",
+            f"Offline Mode: {snap.get('offline_mode', True)} | Degraded Reasons: {', '.join(snap.get('degraded_reasons', [])) or 'None'}",
+            f"Correlation ID: {snap.get('correlation_id', 'none')}",
+            "",
+            "--- Subsystem Health Matrix ---",
+        ]
+        for key, val in subs.items():
+            lines.append(f"[{key.upper()}]: {val}")
+        errs = snap.get("recent_errors", [])
+        lines.append("")
+        lines.append(f"Recent Normalized Errors ({len(errs)}):")
+        for err in errs[-10:]:
+            lines.append(
+                f"  - [{err.get('timestamp')}] {err.get('subsystem')} ({err.get('code')}): {err.get('message')}"
+            )
+        self.diag_text.setPlainText("\n".join(lines))
 
     def _load_audits(self) -> None:
         audits = self.auth.repository.list_audits(limit=120)

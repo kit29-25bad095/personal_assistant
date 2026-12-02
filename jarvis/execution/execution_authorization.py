@@ -62,7 +62,13 @@ class ExecutionAuthorizer:
 
         # Check central Phase T11 policy engine when attached (fail-closed)
         if self.authorization_service is not None:
-            from jarvis.security.models import AuthorizationRequest, SubjectContext
+            from jarvis.security.models import AuthorizationRequest, SubjectContext, UnifiedRiskLevel
+
+            raw_risk = (step.metadata or {}).get("risk_level", "HIGH")
+            try:
+                declared = UnifiedRiskLevel(str(getattr(raw_risk, "value", raw_risk)).upper())
+            except Exception:
+                declared = UnifiedRiskLevel.HIGH
 
             subj = SubjectContext(
                 session_id="default",
@@ -77,6 +83,7 @@ class ExecutionAuthorizer:
                 tool_name=tool_name,
                 resource=str(tool_input.get("path") or tool_input.get("app") or ""),
                 arguments=tool_input,
+                declared_risk=declared,
                 is_background=False,
                 metadata={"requires_approval": bool(step.requires_approval)},
             )

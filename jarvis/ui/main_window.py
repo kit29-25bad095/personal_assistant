@@ -69,7 +69,8 @@ class JarvisMainWindow(QMainWindow):
 
         # Connect reminder signal for thread-safe GUI updates
         self.reminder_signal.connect(self._on_reminder_triggered)
-        self.assistant.register_notification_listener(lambda r: self.reminder_signal.emit(r))
+        self._notification_cb = lambda r: self.reminder_signal.emit(r)
+        self.assistant.register_notification_listener(self._notification_cb)
 
         # Initial Welcome Message
         self._append_message(
@@ -428,6 +429,7 @@ class JarvisMainWindow(QMainWindow):
             self.assistant.authorization_service,
             execution_manager=self.assistant.execution_manager,
             integration_service=self.assistant.integration_service,
+            diagnostics_provider=self.assistant.get_system_diagnostics,
             parent=self,
         )
         dlg.exec()
@@ -510,7 +512,17 @@ class JarvisMainWindow(QMainWindow):
         )
 
     def _on_reminder_triggered(self, reminder: dict) -> None:
-        """Render a highlighted alert banner in the HUD for a triggered reminder."""
+        """Render a highlighted alert banner in the HUD for reminders or monitoring alerts."""
+        kind = reminder.get("kind", "reminder")
+        if kind == "monitoring_alert":
+            severity = str(reminder.get("severity", "INFO")).upper()
+            title = reminder.get("title") or reminder.get("message") or "System Condition"
+            summary = reminder.get("summary") or ""
+            full_msg = f"[{severity}] {title}" + (f" — {summary}" if summary else "")
+            self._append_message("JARVIS // MONITOR", full_msg, "en")
+            self.state_manager.trigger_alert(full_msg[:80], duration_seconds=5.0)
+            return
+
         msg = reminder.get("message", "Task")
         is_od = reminder.get("is_overdue", False)
         prefix = "⚠️ OVERDUE REMINDER" if is_od else "🔔 REMINDER DUE"
@@ -519,6 +531,8 @@ class JarvisMainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         """Ensure clean shutdown of background scheduler and threads."""
+        if hasattr(self.assistant, "unregister_notification_listener") and hasattr(self, "_notification_cb"):
+            self.assistant.unregister_notification_listener(self._notification_cb)
         if hasattr(self.assistant, "stop"):
             self.assistant.stop()
         super().closeEvent(event)
