@@ -36,6 +36,7 @@ class QuickActionTray(QFrame):
     show_scheduler = Signal()
     show_monitoring = Signal()
     show_integrations = Signal()
+    show_security = Signal()
     emergency_stop = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -163,6 +164,13 @@ class QuickActionTray(QFrame):
         self.btn_intg.setToolTip("Open Tool Ecosystem & Integrations Manager")
         self.btn_intg.clicked.connect(self.show_integrations.emit)
         layout.addWidget(self.btn_intg)
+
+        # 6.9. Unified Security Center
+        self.btn_sec = QPushButton("🔐 SEC")
+        self.btn_sec.setProperty("class", "trayBtn")
+        self.btn_sec.setToolTip("Open Unified Security & Permissions Center")
+        self.btn_sec.clicked.connect(self.show_security.emit)
+        layout.addWidget(self.btn_sec)
 
         # 7. Settings
         self.btn_settings = QPushButton("⚙ CFG")

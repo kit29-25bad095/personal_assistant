@@ -58,6 +58,7 @@ class AgentOrchestrator:
         providers: Dict[str, BaseLLMProvider],
         get_active_provider_name: Callable[[], str],
         max_input_length: int = 8000,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.tools = tool_registry
         self.context_builder = context_builder
@@ -69,6 +70,7 @@ class AgentOrchestrator:
         self.providers = providers
         self.get_active_provider_name = get_active_provider_name
         self.max_input_length = max_input_length
+        self.authorization_service = authorization_service
 
     def process(
         self,
@@ -173,12 +175,23 @@ class AgentOrchestrator:
                     session_id=session_id,
                 )
 
-            # Execute tool directly through registry if registered
+            # Execute tool directly through registry if registered (subject to central authorization)
             if tool_def:
                 params = dict(routed_intent.parameters)
                 if "language" not in params:
                     params["language"] = resp_lang
+                params["_session_id"] = session_id
                 tool_res = self.tools.execute(tool_name, params)
+                # If central authorization escalated tool to REQUIRE_APPROVAL, route to confirmation flow cleanly
+                if (
+                    not tool_res.success
+                    and tool_res.metadata.get("decision") in ("REQUIRE_APPROVAL", "REQUIRE_REAUTHENTICATION")
+                ):
+                    return self._handle_confirmation_required(
+                        intent=routed_intent,
+                        language=resp_lang,
+                        session_id=session_id,
+                    )
                 reply_text = str(tool_res.output if tool_res.output is not None else (tool_res.error or "Tool error"))
                 self.memory.log_audit(
                     action_type=tool_name,
@@ -296,11 +309,42 @@ class AgentOrchestrator:
         }
         desc = desc_map.get(name, f"execute action '{name}'")
 
-        # Let the registered tool handler or fallback provide execution
+        # Issue a bound single-use approval token when CentralAuthorizationService is attached
+        bound_token_id: Optional[str] = None
+        if self.authorization_service is not None:
+            from jarvis.security.authorization_service import map_tool_risk_to_unified
+
+            tool_def = self.tools.get(name)
+            risk_lvl = (
+                map_tool_risk_to_unified(tool_def.risk_level)
+                if tool_def is not None
+                else None
+            )
+            res_hint = str(
+                intent.parameters.get("path")
+                or intent.parameters.get("target")
+                or intent.parameters.get("memory_id")
+                or ""
+            )
+            bound_tok = self.authorization_service.issue_approval(
+                session_id=session_id,
+                action=name,
+                tool_id=name,
+                resource=res_hint,
+                arguments=dict(intent.parameters),
+                risk_level=risk_lvl or map_tool_risk_to_unified("high"),
+            )
+            bound_token_id = bound_tok.token_id
+
+        # Let the registered tool handler or fallback execute WITH bound authorization token
         def _executor() -> str:
             tool_def = self.tools.get(name)
             if tool_def and tool_def.handler:
-                res = tool_def.handler(intent.parameters)
+                exec_params = dict(intent.parameters)
+                exec_params["_session_id"] = session_id
+                if bound_token_id:
+                    exec_params["_approval_token"] = bound_token_id
+                res = self.tools.execute(name, exec_params)
                 return str(res.output if res.success else res.error)
             return "Executed."
 

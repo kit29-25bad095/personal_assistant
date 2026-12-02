@@ -67,8 +67,10 @@ class IntegrationService:
         n8n_base_url: str = "http://localhost:5678",
         n8n_enabled: bool = False,
         allowed_apps: Optional[set[str]] = None,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.db = db or DatabaseManager()
+        self.authorization_service = authorization_service
         self.repository = IntegrationRepository(self.db)
         self.events = IntegrationEventEmitter(on_persist=self.repository.save_audit_event)
         self.credentials = CredentialManager(backend=credential_backend)
@@ -95,6 +97,7 @@ class IntegrationService:
             retry_policy=self.retry_policy,
             events=self.events,
             emergency_stop=emergency_stop,
+            authorization_service=authorization_service,
         )
         self.registry.set_tool_executor(self.executor.execute_as_tool_result)
 

@@ -196,6 +196,7 @@ class JarvisCompanionWindow(QWidget):
         self.action_tray.show_scheduler.connect(self._open_scheduler_monitor)
         self.action_tray.show_monitoring.connect(self._open_monitoring_dashboard)
         self.action_tray.show_integrations.connect(self._open_integration_manager)
+        self.action_tray.show_security.connect(self._open_security_center)
         self.action_tray.expand_hud.connect(self.expand_to_full_hud)
         self.action_tray.open_settings.connect(self._open_settings)
         self.action_tray.emergency_stop.connect(self._emergency_stop)
@@ -359,6 +360,17 @@ class JarvisCompanionWindow(QWidget):
         """Open the Extensible Tool Ecosystem & Integration Manager dialog."""
         from jarvis.ui.integration_panel import IntegrationManagerDialog
         dlg = IntegrationManagerDialog(self.assistant.integration_service, parent=self)
+        dlg.exec()
+
+    def _open_security_center(self) -> None:
+        """Open the Unified Security & Permissions Center dialog."""
+        from jarvis.ui.security_panel import SecurityCenterDialog
+        dlg = SecurityCenterDialog(
+            self.assistant.authorization_service,
+            execution_manager=self.assistant.execution_manager,
+            integration_service=self.assistant.integration_service,
+            parent=self,
+        )
         dlg.exec()
 
     def _open_settings(self) -> None:

@@ -47,11 +47,13 @@ class ComputerSafetyPolicy:
         security_gate: Optional[SecurityGate] = None,
         allowed_apps: Optional[List[str]] = None,
         max_typing_length: int = 1500,
+        authorization_service: Optional[object] = None,
     ) -> None:
         self.security_gate = security_gate or SecurityGate()
         self.allowed_apps = [a.lower() for a in (allowed_apps or ["notepad", "calc", "calculator", "explorer"])]
         self.max_typing_length = max_typing_length
         self._emergency_stopped = False
+        self.authorization_service = authorization_service
 
     @property
     def is_emergency_stopped(self) -> bool:
@@ -96,6 +98,31 @@ class ComputerSafetyPolicy:
 
         risk = self.classify_risk(request)
         request.risk_level = risk
+
+        # Delegate evaluation and chained audit to CentralAuthorizationService when attached
+        if self.authorization_service is not None:
+            from jarvis.security.models import AuthorizationRequest, SubjectContext, UnifiedRiskLevel
+
+            risk_map = {
+                ActionRiskLevel.LOW: UnifiedRiskLevel.LOW,
+                ActionRiskLevel.MEDIUM: UnifiedRiskLevel.MEDIUM,
+                ActionRiskLevel.HIGH: UnifiedRiskLevel.HIGH,
+            }
+            subj = SubjectContext(session_id="default", subject_id="local_user", subject_type="user_interactive")
+            auth_req = AuthorizationRequest(
+                action=f"computer_{request.action_type.value.lower()}",
+                tool_name=f"desktop_{request.action_type.value.lower()}",
+                resource=str(request.window_title or request.coordinates or ""),
+                arguments={"text": request.text_content or "", "keys": request.key_combination or []},
+                declared_risk=risk_map.get(risk, UnifiedRiskLevel.MEDIUM),
+            )
+            dec = self.authorization_service.authorize(subj, auth_req)
+            if not dec.allowed:
+                if dec.decision.value in ("EMERGENCY_STOP", "DENY") and not dec.requires_reauth:
+                    if dec.policy_rule in ("SECRET_EXPOSURE_BLOCKED", "INJECTION_ARGUMENT_BLOCKED", "EMERGENCY_STOP_ACTIVE"):
+                        raise ActionAuthorizationError(dec.reason)
+                return False
+            return True
 
         # Low risk: auto-authorized
         if risk == ActionRiskLevel.LOW:

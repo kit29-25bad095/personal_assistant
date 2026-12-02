@@ -63,6 +63,7 @@ class ScheduleDispatcher:
         events: ScheduleEventEmitter,
         emergency_stop: Optional[EmergencyStop] = None,
         on_reminder_due: Optional[Callable[[Dict[str, Any]], None]] = None,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.planner = planner
         self.execution_manager = execution_manager
@@ -71,6 +72,7 @@ class ScheduleDispatcher:
         self.events = events
         self.emergency_stop = emergency_stop or EmergencyStop()
         self.on_reminder_due = on_reminder_due
+        self.authorization_service = authorization_service
 
     def dispatch_occurrence(
         self,
@@ -124,6 +126,40 @@ class ScheduleDispatcher:
                 error=str(exc),
                 message=str(exc),
             )
+
+        # 2.5 Re-evaluate central security policy at dispatch time (prevents background privilege creep)
+        if self.authorization_service is not None and (schedule.action_type != "reminder" or schedule.tool_name):
+            from jarvis.security.models import AuthorizationRequest, SecurityDecisionType, SubjectContext
+
+            subj = SubjectContext(
+                session_id="default",
+                subject_id=f"schedule:{schedule.schedule_id}",
+                subject_type="scheduled_job",
+                task_id=occurrence.occurrence_id,
+            )
+            req = AuthorizationRequest(
+                action=schedule.tool_name or schedule.objective,
+                tool_name=schedule.tool_name or "",
+                arguments=dict(schedule.tool_input or {}),
+                is_background=True,
+                metadata={"requires_approval": bool(schedule.requires_approval)},
+            )
+            dec = self.authorization_service.authorize(subj, req)
+            if dec.decision in (SecurityDecisionType.DENY, SecurityDecisionType.EMERGENCY_STOP):
+                self.occurrence_manager.mark_failed(occurrence, dec.reason)
+                self.events.emit(
+                    ScheduleEventType.POLICY_REJECTED,
+                    schedule_id=schedule.schedule_id,
+                    occurrence_id=occurrence.occurrence_id,
+                    outcome="CENTRAL_POLICY_DENIED",
+                    metadata={"reason": dec.reason},
+                )
+                return DispatchOutcome(
+                    success=False,
+                    occurrence_state=occurrence.state,
+                    error=dec.reason,
+                    message=dec.reason,
+                )
 
         # 3. Direct reminder delivery (non-automation text notification) if action_type == "reminder"
         # and no explicit multi-step T5 plan is attached

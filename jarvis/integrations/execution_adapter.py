@@ -50,6 +50,7 @@ class IntegrationExecutionAdapter:
         retry_policy: IntegrationRetryPolicy,
         events: IntegrationEventEmitter,
         emergency_stop: Optional[Any] = None,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.registry = registry
         self.repository = repository
@@ -60,6 +61,7 @@ class IntegrationExecutionAdapter:
         self.retry_policy = retry_policy
         self.events = events
         self.emergency_stop = emergency_stop
+        self.authorization_service = authorization_service
         self._worker_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="JarvisIntgExec")
 
     def shutdown(self) -> None:
@@ -96,15 +98,63 @@ class IntegrationExecutionAdapter:
         corr_id = correlation_id or f"corr_{uuid.uuid4().hex[:10]}"
         raw_args = dict(arguments or {})
         # Extract special runtime binding metadata without altering tool arguments hash
-        clean_args = {k: v for k, v in raw_args.items() if k not in ("_approval_id", "_session_id", "_idempotency_key")}
+        clean_args = {
+            k: v
+            for k, v in raw_args.items()
+            if k not in ("_approval_id", "_session_id", "_idempotency_key", "_central_token")
+        }
         eff_approval_id = approval_id or raw_args.get("_approval_id")
         eff_session = raw_args.get("_session_id") or session_id
         eff_idem_key = idempotency_key or raw_args.get("_idempotency_key")
+        eff_central_tok = raw_args.get("_central_token")
 
         manifest = self.registry.get_manifest(integration_id)
         status = self.registry.get_status(integration_id)
         cap = self.registry.find_capability(integration_id, capability_id)
         adapter = self.registry.get_adapter(integration_id)
+
+        # 0. Central Phase T11 Policy & Audit evaluation (for non-ToolRegistry direct callers)
+        if self.authorization_service is not None:
+            from jarvis.security.models import AuthorizationRequest, SubjectContext, UnifiedRiskLevel
+
+            try:
+                u_risk = UnifiedRiskLevel(cap.risk_level.value)
+            except ValueError:
+                u_risk = UnifiedRiskLevel.MEDIUM
+
+            subj = SubjectContext(
+                session_id=eff_session,
+                subject_id=user_identity,
+                subject_type="user_interactive",
+            )
+            # Only require central approval token if capability doesn't exclusively use integration BoundApproval
+            auth_req = AuthorizationRequest(
+                action=cap.capability_id,
+                tool_name=cap.tool_name,
+                integration_id=integration_id,
+                resource=str(clean_args.get("path") or clean_args.get("app") or ""),
+                arguments=clean_args,
+                declared_risk=u_risk,
+                approval_token=eff_central_tok,
+                metadata={"requires_approval": bool(cap.requires_approval and eff_approval_id is None)},
+            )
+            if eff_approval_id is None or eff_central_tok is not None:
+                c_dec = self.authorization_service.authorize(subj, auth_req)
+                if not c_dec.allowed and not (
+                    eff_approval_id is None
+                    and c_dec.decision.value in ("REQUIRE_APPROVAL", "REQUIRE_REAUTHENTICATION")
+                ):
+                    outcome = NormalizedExecutionOutcome(
+                        success=False,
+                        output=None,
+                        error_category=ErrorCategory.EMERGENCY_STOP
+                        if c_dec.decision.value == "EMERGENCY_STOP"
+                        else ErrorCategory.PERMISSION_DENIED,
+                        error_message=c_dec.reason,
+                        correlation_id=corr_id,
+                    )
+                    self._record_audit(manifest, cap, "DENY", "BLOCKED", outcome, corr_id)
+                    return outcome
 
         # 1. EmergencyStop gate
         if self._is_emergency_stopped():

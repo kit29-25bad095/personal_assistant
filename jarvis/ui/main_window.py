@@ -270,6 +270,11 @@ class JarvisMainWindow(QMainWindow):
         btn_integrations.clicked.connect(self._open_integration_manager)
         left_layout.addWidget(btn_integrations)
 
+        btn_security = QPushButton("SECURITY CENTER")
+        btn_security.setObjectName("actionBtn")
+        btn_security.clicked.connect(self._open_security_center)
+        left_layout.addWidget(btn_security)
+
         btn_settings = QPushButton("SYSTEM SETTINGS")
         btn_settings.setObjectName("actionBtn")
         btn_settings.clicked.connect(self._open_settings)
@@ -415,6 +420,16 @@ class JarvisMainWindow(QMainWindow):
     def _open_integration_manager(self) -> None:
         from jarvis.ui.integration_panel import IntegrationManagerDialog
         dlg = IntegrationManagerDialog(self.assistant.integration_service, parent=self)
+        dlg.exec()
+
+    def _open_security_center(self) -> None:
+        from jarvis.ui.security_panel import SecurityCenterDialog
+        dlg = SecurityCenterDialog(
+            self.assistant.authorization_service,
+            execution_manager=self.assistant.execution_manager,
+            integration_service=self.assistant.integration_service,
+            parent=self,
+        )
         dlg.exec()
 
     def _on_enter(self) -> None:

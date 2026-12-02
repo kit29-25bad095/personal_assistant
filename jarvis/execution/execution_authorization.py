@@ -34,11 +34,13 @@ class ExecutionAuthorizer:
         repository: ExecutionRepository,
         events: ExecutionEventEmitter,
         default_timeout_seconds: float = 60.0,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.security_gate = security_gate
         self.repository = repository
         self.events = events
         self.default_timeout_seconds = default_timeout_seconds
+        self.authorization_service = authorization_service
 
     def check_authorization(
         self,
@@ -57,6 +59,30 @@ class ExecutionAuthorizer:
         # If step metadata or risk level mandates approval
         if step.requires_approval:
             return False
+
+        # Check central Phase T11 policy engine when attached (fail-closed)
+        if self.authorization_service is not None:
+            from jarvis.security.models import AuthorizationRequest, SubjectContext
+
+            subj = SubjectContext(
+                session_id="default",
+                subject_id="t6_executor",
+                subject_type="autonomous_task",
+                plan_id=task.plan_id,
+                plan_version=task.plan_version,
+                task_id=task.task_id,
+            )
+            req = AuthorizationRequest(
+                action=tool_name or step.title,
+                tool_name=tool_name,
+                resource=str(tool_input.get("path") or tool_input.get("app") or ""),
+                arguments=tool_input,
+                is_background=False,
+                metadata={"requires_approval": bool(step.requires_approval)},
+            )
+            dec = self.authorization_service.authorize(subj, req)
+            if not dec.allowed:
+                return False
 
         # Check if SecurityGate requires confirmation
         if not self.security_gate.require_confirmation:
@@ -198,13 +224,41 @@ class ExecutionAuthorizer:
             self.repository.save_approval_request(approval)
             raise ApprovalExpiredError(f"Approval token '{token}' expired before execution.")
 
-        # Strict parameter and plan version binding
+        # Strict parameter, argument digest, and plan version binding
         if approval.task_id != task.task_id:
             raise ApprovalMismatchError("Approval task ID mismatch.")
         if approval.step_id != step.step_id:
             raise ApprovalMismatchError("Approval step ID mismatch.")
         if approval.plan_id != task.plan_id or approval.plan_version != task.plan_version:
             raise ApprovalMismatchError("Approval plan version mismatch.")
+
+        from jarvis.security.models import canonical_args_digest
+
+        if canonical_args_digest(approval.tool_input) != canonical_args_digest(step.tool_input):
+            raise ApprovalMismatchError("Approval arguments tampering detected: step input changed after approval.")
+
+        # Bind single-use central UnifiedApprovalToken for downstream ToolRegistry verification
+        if self.authorization_service is not None and step.tool_name:
+            from jarvis.security.models import UnifiedRiskLevel
+
+            risk_val = str(step.metadata.get("risk_level") or "HIGH").upper()
+            try:
+                u_risk = UnifiedRiskLevel(risk_val)
+            except ValueError:
+                u_risk = UnifiedRiskLevel.HIGH
+            utok = self.authorization_service.issue_approval(
+                session_id="default",
+                subject_id="t6_executor",
+                action=step.tool_name,
+                tool_id=step.tool_name,
+                resource=str(step.tool_input.get("path") or step.tool_input.get("app") or ""),
+                arguments=step.tool_input,
+                risk_level=u_risk,
+                plan_id=task.plan_id,
+                plan_version=task.plan_version,
+                task_id=task.task_id,
+            )
+            step.metadata["_central_approval_token"] = utok.token_id
 
         approval.used = True
         self.repository.save_approval_request(approval)

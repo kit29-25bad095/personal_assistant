@@ -54,6 +54,7 @@ class SchedulerService:
         emergency_stop: Optional[EmergencyStop] = None,
         on_reminder_due: Optional[Callable[[Dict[str, Any]], None]] = None,
         clock: Optional[Callable[[], datetime]] = None,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.db = db
         self.planner = planner
@@ -85,6 +86,7 @@ class SchedulerService:
             events=self.events,
             emergency_stop=self.emergency_stop,
             on_reminder_due=on_reminder_due,
+            authorization_service=authorization_service,
         )
         self.engine = SchedulerEngine(
             repository=self.repository,

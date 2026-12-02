@@ -64,8 +64,13 @@ class ToolDefinition:
 class ToolRegistry:
     """Central repository managing tool registration, schema validation, and execution."""
 
-    def __init__(self) -> None:
+    def __init__(self, authorization_service: Optional[Any] = None) -> None:
         self._tools: Dict[str, ToolDefinition] = {}
+        self._authorization_service: Optional[Any] = authorization_service
+
+    def attach_authorization_service(self, authorization_service: Any) -> None:
+        """Bind the central Phase T11 authorization service for fail-closed tool enforcement."""
+        self._authorization_service = authorization_service
 
     def register(self, tool: ToolDefinition) -> None:
         """Register a new tool specification."""
@@ -138,8 +143,69 @@ class ToolRegistry:
         return True, None
 
     def execute(self, tool_name: str, arguments: Dict[str, Any]) -> ToolResult:
-        """Validate and execute a tool with timing and observation verification."""
+        """Validate, centrally authorize, and execute a tool with timing and observation verification."""
+        raw_args = dict(arguments or {})
+        auth_token = raw_args.pop("_approval_token", None)
+        session_id = str(raw_args.pop("_session_id", "default") or "default")
+        subject_type = str(raw_args.pop("_subject_type", "user_interactive") or "user_interactive")
+        is_voice = bool(raw_args.pop("_is_voice", False))
+        reauthenticated = bool(raw_args.pop("_reauthenticated", False))
+        task_id = str(raw_args.pop("_task_id", "") or "")
+        plan_id = str(raw_args.pop("_plan_id", "") or "")
+        plan_version = int(raw_args.pop("_plan_version", 1) or 1)
+        is_background = bool(raw_args.pop("_is_background", False))
+        integration_id = str(raw_args.pop("_integration_id", "") or "")
+
         tool = self.get(tool_name)
+
+        # Central fail-closed Phase T11 Authorization Gate (even unknown tools are evaluated & audited)
+        if self._authorization_service is not None:
+            from jarvis.security.authorization_service import map_tool_risk_to_unified
+            from jarvis.security.models import AuthorizationRequest, SubjectContext
+
+            subj = SubjectContext(
+                session_id=session_id,
+                subject_id="local_user" if not is_background else subject_type,
+                subject_type=subject_type,
+                is_voice=is_voice,
+                plan_id=plan_id,
+                plan_version=plan_version,
+                task_id=task_id,
+            )
+            req = AuthorizationRequest(
+                action=tool_name,
+                tool_name=tool_name,
+                integration_id=integration_id,
+                resource=str(raw_args.get("path") or raw_args.get("app") or raw_args.get("target") or ""),
+                arguments=raw_args,
+                declared_risk=(
+                    map_tool_risk_to_unified(tool.risk_level, tool.permission_required)
+                    if tool
+                    else None
+                ),
+                is_background=is_background,
+                requested_by_ai=(subject_type == "ai_model"),
+                approval_token=auth_token,
+                reauthenticated=reauthenticated,
+                unknown_operation=(tool is None),
+                metadata={
+                    "permission_required": bool(tool.permission_required) if tool else True,
+                },
+            )
+            decision = self._authorization_service.authorize(subj, req)
+            if not decision.allowed:
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=decision.prompt_text or decision.reason,
+                    is_verified=False,
+                    metadata={
+                        "decision": decision.decision.value,
+                        "decision_id": decision.decision_id,
+                        "policy_rule": decision.policy_rule,
+                    },
+                )
+
         if not tool:
             return ToolResult(
                 success=False,
@@ -155,7 +221,7 @@ class ToolRegistry:
             )
 
         # Validate arguments against schema
-        is_valid, validation_err = self.validate_arguments(tool_name, arguments)
+        is_valid, validation_err = self.validate_arguments(tool_name, raw_args)
         if not is_valid:
             return ToolResult(
                 success=False,
@@ -165,14 +231,14 @@ class ToolRegistry:
 
         t0 = time.time()
         try:
-            result = tool.handler(arguments)
+            result = tool.handler(raw_args)
             elapsed = time.time() - t0
             result.execution_time_seconds = elapsed
 
             # Post-execution state verification
             if tool.verifier and result.success:
                 try:
-                    result.is_verified = tool.verifier(arguments, result)
+                    result.is_verified = tool.verifier(raw_args, result)
                 except Exception as v_exc:
                     logger.warning(f"Verifier failed for tool '{tool_name}': {v_exc}")
                     result.is_verified = False

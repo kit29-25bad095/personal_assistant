@@ -185,14 +185,24 @@ class JarvisAssistant:
         from jarvis.planner.task_planner import TaskPlanner
         self.planner = TaskPlanner(tool_registry=self.tool_registry)
 
-        # Durable Task Execution Engine (Phase T6)
+        # Durable Task Execution Engine (Phase T6) & Unified Central Security (Phase T11)
         from jarvis.computer.emergency_stop import EmergencyStop
         from jarvis.execution.execution_manager import ExecutionManager
         from jarvis.execution.execution_policy import ExecutionPolicy
+        from jarvis.security.authorization_service import CentralAuthorizationService
+
         self.emergency_stop = EmergencyStop(
             isolated=True,
             external_check=lambda: self.computer.safety_policy.is_emergency_stopped,
         )
+        self.authorization_service = CentralAuthorizationService(
+            db=self.db,
+            emergency_stop=self.emergency_stop,
+            security_gate=self.security,
+        )
+        self.tool_registry.attach_authorization_service(self.authorization_service)
+        self.computer.safety_policy.authorization_service = self.authorization_service
+
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
             db=self.db,
@@ -200,6 +210,7 @@ class JarvisAssistant:
             security_gate=self.security,
             policy=self.execution_policy,
             emergency_stop=self.emergency_stop,
+            authorization_service=self.authorization_service,
         )
 
         # Persistent Advanced Scheduler Subsystem (Phase T7)
@@ -210,6 +221,7 @@ class JarvisAssistant:
             execution_manager=self.execution_manager,
             emergency_stop=self.emergency_stop,
             on_reminder_due=self._handle_reminder_due,
+            authorization_service=self.authorization_service,
         )
         self.scheduler_service.start()
 
@@ -253,6 +265,7 @@ class JarvisAssistant:
             n8n_base_url=self.config.n8n_base_url,
             n8n_enabled=self.config.n8n_enabled,
             allowed_apps=self.config.allowed_app_names,
+            authorization_service=self.authorization_service,
         )
         self.integration_service.start()
 
@@ -267,6 +280,7 @@ class JarvisAssistant:
             providers=self.providers,
             get_active_provider_name=self.get_active_provider_name,
             max_input_length=8000,
+            authorization_service=self.authorization_service,
         )
 
     def register_notification_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:

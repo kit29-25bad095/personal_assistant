@@ -538,7 +538,15 @@ class TestMemorySubsystem(unittest.TestCase):
             ex_res = asst.tool_registry.execute("memory_export", {})
             self.assertTrue(ex_res.success)
 
-            del_res = asst.tool_registry.execute("memory_delete", {"memory_id": mid})
+            del_tok = asst.authorization_service.issue_approval(
+                action="memory_delete",
+                tool_id="memory_delete",
+                arguments={"memory_id": mid},
+            )
+            del_res = asst.tool_registry.execute(
+                "memory_delete",
+                {"memory_id": mid, "_approval_token": del_tok.token_id},
+            )
             self.assertTrue(del_res.success)
         finally:
             asst.stop()

@@ -96,7 +96,14 @@ class ExecutionWorker:
         )
 
         try:
-            tool_result: ToolResult = self.tool_registry.execute(tool_name, step.tool_input)
+            call_args = dict(step.tool_input or {})
+            call_args["_subject_type"] = "autonomous_task"
+            call_args["_task_id"] = task.task_id
+            call_args["_plan_id"] = task.plan_id
+            call_args["_plan_version"] = task.plan_version
+            if "_central_approval_token" in step.metadata:
+                call_args["_approval_token"] = step.metadata["_central_approval_token"]
+            tool_result: ToolResult = self.tool_registry.execute(tool_name, call_args)
             step.completed_at = time.time()
             step.duration_seconds = step.completed_at - step.started_at
 

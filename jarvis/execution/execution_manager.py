@@ -44,18 +44,25 @@ class ExecutionManager:
         security_gate: SecurityGate,
         policy: Optional[ExecutionPolicy] = None,
         emergency_stop: Optional[EmergencyStop] = None,
+        authorization_service: Optional[Any] = None,
     ) -> None:
         self.db = db
         self.tool_registry = tool_registry
         self.security_gate = security_gate
         self.policy = policy or ExecutionPolicy()
         self.emergency_stop = emergency_stop or EmergencyStop()
+        self.authorization_service = authorization_service
 
         self.events = ExecutionEventEmitter()
         self.state_machine = ExecutionStateMachine()
         self.repository = ExecutionRepository(self.db)
         self.checkpoint_manager = CheckpointManager(self.repository, self.events)
-        self.authorizer = ExecutionAuthorizer(self.security_gate, self.repository, self.events)
+        self.authorizer = ExecutionAuthorizer(
+            self.security_gate,
+            self.repository,
+            self.events,
+            authorization_service=authorization_service,
+        )
         self.verifier = ExecutionVerifier()
         self.retry_policy = RetryPolicy(max_retries=self.policy.max_retries_per_step)
         self.worker = ExecutionWorker(

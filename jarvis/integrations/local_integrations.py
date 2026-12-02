@@ -375,24 +375,15 @@ class LocalFilesystemAdapter(BaseIntegrationAdapter):
         return self._manifest
 
     def resolve_approved_path(self, raw_path: str, config: Dict[str, Any]) -> Optional[Path]:
-        """Canonicalize and verify path stays strictly within approved roots (blocking .. and outside paths)."""
-        if not raw_path or "\x00" in raw_path:
-            return None
+        """Canonicalize and enforce root-jail, blocking .., Windows ADS, reserved names, and symlink escapes."""
+        from jarvis.security.exceptions import PathSecurityError
+        from jarvis.security.path_security import validate_approved_path
+
         roots = [Path(p).resolve() for p in config.get("approved_roots", [])] or self.approved_roots
-        candidate = Path(raw_path)
-        if not candidate.is_absolute():
-            candidate = roots[0] / candidate
         try:
-            resolved = candidate.resolve(strict=False)
-        except Exception:
+            return validate_approved_path(raw_path, roots)
+        except PathSecurityError:
             return None
-        for root in roots:
-            try:
-                resolved.relative_to(root)
-                return resolved
-            except ValueError:
-                continue
-        return None
 
     def test_connection(self, config: Dict[str, Any], credentials: Optional[CredentialManager] = None) -> HealthReport:
         roots = [Path(p).resolve() for p in config.get("approved_roots", [])] or self.approved_roots
