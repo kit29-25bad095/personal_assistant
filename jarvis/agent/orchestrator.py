@@ -213,6 +213,11 @@ class AgentOrchestrator:
                     "update_memory_nl": "update_memory_nl",
                     "forget_memory": "forget_memory",
                     "explain_used_memories": "explain_used_memories",
+                    "integrations_list": "integrations_list",
+                    "integration_health_check": "integration_health_check",
+                    "integration_disconnect": "integration_disconnect",
+                    "integration_explain_failure": "integration_explain_failure",
+                    "local_folder_find": "local_folder_find",
                     "start_developer_agent": "start_developer_agent",
                 }
                 action_name = action_map.get(tool_name)
@@ -287,6 +292,7 @@ class AgentOrchestrator:
             "clear_memory": f"clear session conversation memory for '{session_id}'",
             "clean_system_cache": "purge temporary system cache files",
             "forget_memory": "permanently delete persistent memory matching your request",
+            "integration_disconnect": "disconnect the integration and clear its stored credentials",
         }
         desc = desc_map.get(name, f"execute action '{name}'")
 

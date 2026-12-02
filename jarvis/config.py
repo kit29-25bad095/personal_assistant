@@ -209,6 +209,9 @@ class JarvisConfig:
     n8n_timeout_seconds: float = field(
         default_factory=lambda: float(os.getenv("N8N_TIMEOUT_SECONDS", "3.0"))
     )
+    integrations_approved_dirs_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_APPROVED_INTEGRATION_DIRS", "")
+    )
 
     def __post_init__(self) -> None:
         """Resolve paths and ensure valid constraints."""

@@ -243,6 +243,36 @@ class CommandRegistry:
             description="Inspect the retrieved memories used to ground the previous response",
             is_sensitive=False,
         ),
+        "integrations_list": IntentDefinition(
+            name="integrations_list",
+            description="List installed/connected local and optional external integrations",
+            is_sensitive=False,
+        ),
+        "integration_health_check": IntentDefinition(
+            name="integration_health_check",
+            description="Probe health and connection state of a configured integration or local service",
+            is_sensitive=False,
+            allowed_params=["target"],
+        ),
+        "integration_disconnect": IntentDefinition(
+            name="integration_disconnect",
+            description="Disconnect an integration and clear stored credentials",
+            is_sensitive=True,
+            requires_confirmation=True,
+            allowed_params=["target"],
+        ),
+        "integration_explain_failure": IntentDefinition(
+            name="integration_explain_failure",
+            description="Explain why a configured integration failed using verified error diagnostics",
+            is_sensitive=False,
+            allowed_params=["target"],
+        ),
+        "local_folder_find": IntentDefinition(
+            name="local_folder_find",
+            description="Find matching files in the approved workspace/project folder",
+            is_sensitive=False,
+            allowed_params=["target"],
+        ),
     }
 
     @classmethod

@@ -35,6 +35,7 @@ class QuickActionTray(QFrame):
     show_execution = Signal()
     show_scheduler = Signal()
     show_monitoring = Signal()
+    show_integrations = Signal()
     emergency_stop = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -155,6 +156,13 @@ class QuickActionTray(QFrame):
         self.btn_mon.setToolTip("Open Proactive System & Alert Monitoring Dashboard")
         self.btn_mon.clicked.connect(self.show_monitoring.emit)
         layout.addWidget(self.btn_mon)
+
+        # 6.8. Tool Ecosystem & Integrations Manager
+        self.btn_intg = QPushButton("🔌 INTG")
+        self.btn_intg.setProperty("class", "trayBtn")
+        self.btn_intg.setToolTip("Open Tool Ecosystem & Integrations Manager")
+        self.btn_intg.clicked.connect(self.show_integrations.emit)
+        layout.addWidget(self.btn_intg)
 
         # 7. Settings
         self.btn_settings = QPushButton("⚙ CFG")

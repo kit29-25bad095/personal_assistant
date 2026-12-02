@@ -1434,4 +1434,170 @@ def register_standard_tools(tools: ToolRegistry, assistant: Any) -> None:
         )
     )
 
+    # 50-54. Phase T10 Tool Ecosystem & Integration Management Tools
+    def _resolve_intg_id(msvc: Any, hint: str) -> Optional[str]:
+        clean = (hint or "").strip().lower()
+        items = msvc.list_integrations()
+        if not clean:
+            return None
+        for m, _st in items:
+            if m.integration_id.lower() == clean or clean in m.display_name.lower() or clean in m.integration_id.lower():
+                return m.integration_id
+        return None
+
+    def _intg_list_handler(params: Dict[str, Any]) -> ToolResult:
+        isvc = getattr(assistant, "integration_service", None)
+        if isvc is None:
+            return ToolResult(success=False, output="Integration subsystem unavailable.", error="no_integrations")
+        items = isvc.list_integrations()
+        lines = [f"JARVIS Integrations ({len(items)} registered):"]
+        for m, st in items:
+            lines.append(
+                f"• {m.display_name} [{m.integration_id}] — State={st.state.value} | Health={st.health_status} "
+                f"| Mode={m.network_requirement.value} | Capabilities={len(m.capabilities)}"
+            )
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(items)})
+
+    tools.register(
+        ToolDefinition(
+            name="integrations_list",
+            description="List all registered local and optional external integrations with status and capabilities.",
+            input_schema={},
+            output_schema={"summary": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_intg_list_handler,
+        )
+    )
+
+    def _intg_health_handler(params: Dict[str, Any]) -> ToolResult:
+        isvc = getattr(assistant, "integration_service", None)
+        if isvc is None:
+            return ToolResult(success=False, output="Integration subsystem unavailable.", error="no_integrations")
+        target = str(params.get("target") or "").strip()
+        int_id = _resolve_intg_id(isvc, target)
+        if not int_id:
+            return ToolResult(
+                success=False,
+                output=f"No integration matching '{target}' is installed.",
+                error="not_found",
+            )
+        rep = isvc.run_health_check(int_id)
+        return ToolResult(
+            success=True,
+            output=f"Integration '{int_id}' state={rep.state.value}, healthy={rep.healthy}: {rep.message}",
+            metadata={"integration_id": int_id, "healthy": rep.healthy, "state": rep.state.value},
+        )
+
+    tools.register(
+        ToolDefinition(
+            name="integration_health_check",
+            description="Run live connection/health check for a specific local service or integration.",
+            input_schema={"target": {"type": "str", "required": True}},
+            output_schema={"health": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_intg_health_handler,
+        )
+    )
+
+    def _intg_disconnect_handler(params: Dict[str, Any]) -> ToolResult:
+        isvc = getattr(assistant, "integration_service", None)
+        if isvc is None:
+            return ToolResult(success=False, output="Integration subsystem unavailable.", error="no_integrations")
+        target = str(params.get("target") or "").strip()
+        int_id = _resolve_intg_id(isvc, target)
+        if not int_id:
+            return ToolResult(
+                success=False,
+                output=f"No integration matching '{target}' is installed.",
+                error="not_found",
+            )
+        st = isvc.disconnect_integration(int_id, clear_credentials=True)
+        return ToolResult(
+            success=True,
+            output=f"Disconnected '{int_id}' (state={st.state.value}) and cleared stored credentials.",
+            metadata={"integration_id": int_id},
+        )
+
+    tools.register(
+        ToolDefinition(
+            name="integration_disconnect",
+            description="Disconnect an integration, revoke tokens if supported, and clear stored credentials.",
+            input_schema={"target": {"type": "str", "required": True}},
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.SYSTEM_CONFIG,
+            permission_required=True,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_intg_disconnect_handler,
+        )
+    )
+
+    def _intg_explain_failure_handler(params: Dict[str, Any]) -> ToolResult:
+        isvc = getattr(assistant, "integration_service", None)
+        if isvc is None:
+            return ToolResult(success=False, output="Integration subsystem unavailable.", error="no_integrations")
+        target = str(params.get("target") or "").strip()
+        int_id = _resolve_intg_id(isvc, target)
+        if not int_id:
+            return ToolResult(
+                success=False,
+                output=f"Integration '{target}' is not registered or configured in JARVIS.",
+                error="not_found",
+            )
+        snap = isvc.get_diagnostics_snapshot(int_id)
+        err = snap["last_error"] or "No failure recorded."
+        text = (
+            f"Diagnostics for '{int_id}':\n"
+            f"• State: {snap['state']} | Health: {snap['health_status']} | Circuit: {snap['circuit_state']}\n"
+            f"• Error Category: {snap['last_error_category']}\n"
+            f"• Verified Last Error: {err}"
+        )
+        return ToolResult(success=True, output=text, metadata=snap)
+
+    tools.register(
+        ToolDefinition(
+            name="integration_explain_failure",
+            description="Report verified diagnostics and failure category for an integration.",
+            input_schema={"target": {"type": "str", "required": True}},
+            output_schema={"diagnostics": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_intg_explain_failure_handler,
+        )
+    )
+
+    def _local_folder_find_handler(params: Dict[str, Any]) -> ToolResult:
+        isvc = getattr(assistant, "integration_service", None)
+        if isvc is None:
+            return ToolResult(success=False, output="Integration subsystem unavailable.", error="no_integrations")
+        query = str(params.get("target") or "").strip()
+        st = isvc.registry.get_status("local.filesystem")
+        roots = st.config.get("approved_roots") or []
+        if not roots:
+            return ToolResult(success=False, output="No approved local folder configured.", error="no_roots")
+        out = isvc.execute("local.filesystem", "search_files", {"path": roots[0], "query": query})
+        if not out.success:
+            return ToolResult(success=False, output=out.error_message, error=out.error_message)
+        matches = out.output or []
+        if not matches:
+            return ToolResult(success=True, output=f"No files matching '{query}' were found in approved folder '{roots[0]}'.")
+        lines = [f"Found {len(matches)} matching file(s) in '{roots[0]}':"]
+        for m in matches[:10]:
+            lines.append(f"• {m['name']} ({m['path']})")
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(matches)})
+
+    tools.register(
+        ToolDefinition(
+            name="local_folder_find",
+            description="Search approved workspace/project folder safely via local.filesystem integration.",
+            input_schema={"target": {"type": "str", "required": True}},
+            output_schema={"files": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_local_folder_find_handler,
+        )
+    )
+
     logger.info(f"Registered {len(tools.list_tool_names())} standard tools in ToolRegistry.")

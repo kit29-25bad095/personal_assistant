@@ -234,6 +234,28 @@ class JarvisAssistant:
         self.memory_service.attach_t7_scheduler(self.scheduler_service.events)
         self.memory_service.attach_t8_monitoring(self.monitoring_service.events)
 
+        # Tool Ecosystem & Extensible Integrations Subsystem (Phase T10)
+        from jarvis.integrations.integration_service import IntegrationService
+        approved_dirs = [
+            Path(p.strip())
+            for p in (self.config.integrations_approved_dirs_str or "").split(";")
+            if p.strip()
+        ] or None
+        self.integration_service = IntegrationService(
+            db=self.db,
+            tool_registry=self.tool_registry,
+            security_gate=self.security,
+            emergency_stop=self.emergency_stop,
+            windows_actions=self.actions,
+            monitoring_service=self.monitoring_service,
+            memory_service=self.memory_service,
+            approved_roots=approved_dirs,
+            n8n_base_url=self.config.n8n_base_url,
+            n8n_enabled=self.config.n8n_enabled,
+            allowed_apps=self.config.allowed_app_names,
+        )
+        self.integration_service.start()
+
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
             context_builder=self.context_builder,
@@ -258,6 +280,11 @@ class JarvisAssistant:
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""
+        if hasattr(self, "integration_service") and self.integration_service is not None:
+            try:
+                self.integration_service.stop(timeout=3.0)
+            except Exception as e:
+                logger.debug(f"Error stopping integration service: {e}")
         if hasattr(self, "memory_service") and self.memory_service is not None:
             try:
                 self.memory_service.stop(timeout=3.0)

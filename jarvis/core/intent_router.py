@@ -256,6 +256,20 @@ class IntentRouter:
                     requires_confirmation=False,
                 )
 
+        # Check Phase T10 Integration Ecosystem Intents
+        from jarvis.integrations.nl_integrations import parse_integration_command
+        int_cmd = parse_integration_command(clean)
+        if int_cmd is not None:
+            is_disc = int_cmd.intent == "integration_disconnect"
+            return RoutedIntent(
+                name=int_cmd.intent,
+                confidence=0.95,
+                parameters={"target": int_cmd.target} if int_cmd.target else {},
+                matched_phrase=clean,
+                is_sensitive=is_disc,
+                requires_confirmation=is_disc,
+            )
+
         # Check Monitoring Alerts Queries: "what alerts do i have", "show recent system alerts", "list alerts"
         if re.search(
             r"\b(?:what\s+alerts\s+do\s+i\s+have|show\s+(?:recent\s+)?(?:system\s+)?alerts|list\s+alerts|my\s+alerts)\b",

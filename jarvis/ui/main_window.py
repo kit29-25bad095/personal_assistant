@@ -265,6 +265,11 @@ class JarvisMainWindow(QMainWindow):
         btn_monitoring.clicked.connect(self._open_monitoring_dashboard)
         left_layout.addWidget(btn_monitoring)
 
+        btn_integrations = QPushButton("INTEGRATIONS")
+        btn_integrations.setObjectName("actionBtn")
+        btn_integrations.clicked.connect(self._open_integration_manager)
+        left_layout.addWidget(btn_integrations)
+
         btn_settings = QPushButton("SYSTEM SETTINGS")
         btn_settings.setObjectName("actionBtn")
         btn_settings.clicked.connect(self._open_settings)
@@ -405,6 +410,11 @@ class JarvisMainWindow(QMainWindow):
             execution_manager=self.assistant.execution_manager,
             parent=self,
         )
+        dlg.exec()
+
+    def _open_integration_manager(self) -> None:
+        from jarvis.ui.integration_panel import IntegrationManagerDialog
+        dlg = IntegrationManagerDialog(self.assistant.integration_service, parent=self)
         dlg.exec()
 
     def _on_enter(self) -> None:
