@@ -924,4 +924,514 @@ def register_standard_tools(tools: ToolRegistry, assistant: Any) -> None:
         )
     )
 
+    # 33-49. Phase T9 Structured Persistent Memory Tools
+    def _parse_mem_cat(raw_cat: Any) -> Optional[Any]:
+        from jarvis.memory.models import MemoryCategory
+        if not raw_cat:
+            return None
+        try:
+            return MemoryCategory(str(raw_cat).strip().upper())
+        except ValueError:
+            return None
+
+    def _memory_search_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        from jarvis.memory.memory_provenance import format_provenance_badge
+        from jarvis.memory.models import MemoryQuery
+
+        cat = _parse_mem_cat(params.get("category"))
+        q_text = str(params.get("query") or params.get("text") or "").strip()
+        proj = str(params.get("project_id") or "").strip() or None
+        limit = max(1, min(int(params.get("limit") or 8), 25))
+        scored, diag = msvc.search(
+            MemoryQuery(
+                text=q_text,
+                categories=[cat] if cat else None,
+                project_id=proj,
+                top_k=limit,
+                include_restricted=False,
+            )
+        )
+        if not scored:
+            return ToolResult(
+                success=True,
+                output="I found no verified memories matching that query, Sir.",
+                metadata={"count": 0, "semantic_used": diag.semantic_used},
+            )
+        lines = [f"Retrieved Memories ({len(scored)} found):"]
+        for s in scored:
+            r = s.record
+            badge = format_provenance_badge(r)
+            proj_part = f" [project={r.project_id}]" if r.project_id else ""
+            lines.append(
+                f"• [{r.memory_id}] ({r.category.value} | {badge} | conf={r.confidence:.2f}){proj_part} {r.title}: {r.content[:140]}"
+            )
+        return ToolResult(
+            success=True,
+            output="\n".join(lines),
+            metadata={
+                "count": len(scored),
+                "memory_ids": [s.record.memory_id for s in scored],
+                "semantic_used": diag.semantic_used,
+            },
+        )
+
+    tools.register(
+        ToolDefinition(
+            name="memory_search",
+            description="Search structured persistent memories with hybrid FTS5, lexical, and optional semantic ranking.",
+            input_schema={
+                "query": {"type": "str", "required": False},
+                "category": {"type": "str", "required": False},
+                "project_id": {"type": "str", "required": False},
+                "limit": {"type": "int", "required": False},
+            },
+            output_schema={"results": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_search_handler,
+        )
+    )
+
+    tools.register(
+        ToolDefinition(
+            name="query_memory",
+            description="Natural-language structured memory search across projects, episodes, workflows, and preferences.",
+            input_schema={
+                "query": {"type": "str", "required": False},
+                "category": {"type": "str", "required": False},
+                "project_id": {"type": "str", "required": False},
+            },
+            output_schema={"results": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_search_handler,
+        )
+    )
+
+    def _memory_get_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        mid = str(params.get("memory_id") or "").strip()
+        if not mid:
+            return ToolResult(success=False, output="memory_id is required.", error="missing_id")
+        try:
+            rec = msvc.get_memory(mid)
+            from jarvis.memory.models import PrivacyClassification
+            if rec.privacy == PrivacyClassification.SENSITIVE_RESTRICTED and not bool(
+                params.get("explicit_restricted_unlock")
+            ):
+                return ToolResult(
+                    success=False,
+                    output="Restricted memory access requires explicit unlock.",
+                    error="restricted_memory",
+                )
+            return ToolResult(
+                success=True,
+                output=f"[{rec.memory_id}] {rec.title} ({rec.category.value}, v{rec.version}): {rec.content}",
+                metadata=rec.to_dict(),
+            )
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Memory lookup failed: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="memory_get",
+            description="Retrieve full details and provenance of a single memory by ID.",
+            input_schema={
+                "memory_id": {"type": "str", "required": True},
+                "explicit_restricted_unlock": {"type": "bool", "required": False},
+            },
+            output_schema={"memory": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_get_handler,
+        )
+    )
+
+    def _memory_list_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        cat = _parse_mem_cat(params.get("category"))
+        proj = str(params.get("project_id") or "").strip() or None
+        limit = max(1, min(int(params.get("limit") or 15), 50))
+        items = msvc.list_memories(category=cat, project_id=proj, include_restricted=False, limit=limit)
+        if not items:
+            return ToolResult(success=True, output="No stored memories match that filter, Sir.", metadata={"count": 0})
+        lines = [f"Persistent Memories ({len(items)} shown):"]
+        for r in items:
+            lines.append(f"• [{r.memory_id}] [{r.category.value} | v{r.version} | conf={r.confidence:.2f}] {r.title}")
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(items)})
+
+    tools.register(
+        ToolDefinition(
+            name="memory_list",
+            description="List persisted structured memories filtered by category or project.",
+            input_schema={
+                "category": {"type": "str", "required": False},
+                "project_id": {"type": "str", "required": False},
+                "limit": {"type": "int", "required": False},
+            },
+            output_schema={"memories": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_list_handler,
+        )
+    )
+
+    def _memory_create_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        content = str(params.get("content") or "").strip()
+        if not content:
+            return ToolResult(success=False, output="Memory content cannot be empty.", error="empty_content")
+        cat = _parse_mem_cat(params.get("category"))
+        proj = str(params.get("project_id") or "").strip() or None
+        title = str(params.get("title") or "").strip() or None
+        confirm = bool(params.get("confirm", False))
+        consent = bool(params.get("explicit_restricted_consent", False))
+        outcome = msvc.remember(
+            content,
+            title=title,
+            category=cat,
+            project_id=proj,
+            confirm=confirm,
+            explicit_restricted_consent=consent,
+        )
+        if outcome.stored and outcome.record:
+            rec = outcome.record
+            return ToolResult(
+                success=True,
+                output=(
+                    f"Remembered in {rec.category.value} memory [{rec.memory_id}]: '{rec.title}' "
+                    f"(confidence={rec.confidence:.2f}, status={rec.status.value})."
+                ),
+                metadata={"memory_id": rec.memory_id, "category": rec.category.value},
+            )
+        if outcome.duplicate_of:
+            d = outcome.duplicate_of
+            return ToolResult(
+                success=True,
+                output=f"That fact is already stored in memory [{d.memory_id}] ('{d.title}').",
+                metadata={"memory_id": d.memory_id, "duplicate": True},
+            )
+        if outcome.conflict:
+            c = outcome.conflict
+            return ToolResult(
+                success=True,
+                output=(
+                    f"Potential memory conflict detected [{c.conflict_id}]: {c.reason}. "
+                    "Existing confirmed memory was preserved; resolve conflict in the Memory panel."
+                ),
+                metadata={"conflict_id": c.conflict_id, "existing_memory_id": c.existing_memory_id},
+            )
+        return ToolResult(
+            success=False,
+            output=outcome.rejected_reason or "Memory could not be stored.",
+            error=outcome.rejected_reason or "rejected",
+        )
+
+    tools.register(
+        ToolDefinition(
+            name="memory_create",
+            description="Create a typed, policy-checked persistent memory record with provenance tracking.",
+            input_schema={
+                "content": {"type": "str", "required": True},
+                "title": {"type": "str", "required": False},
+                "category": {"type": "str", "required": False},
+                "project_id": {"type": "str", "required": False},
+                "confirm": {"type": "bool", "required": False},
+                "explicit_restricted_consent": {"type": "bool", "required": False},
+            },
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_memory_create_handler,
+        )
+    )
+
+    tools.register(
+        ToolDefinition(
+            name="remember_memory",
+            description="Remember a user-stated fact, preference, project detail, or workflow.",
+            input_schema={
+                "content": {"type": "str", "required": True},
+                "category": {"type": "str", "required": False},
+            },
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_memory_create_handler,
+        )
+    )
+
+    def _memory_update_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        mid = str(params.get("memory_id") or "").strip()
+        content = str(params.get("content") or "").strip() or None
+        title = str(params.get("title") or "").strip() or None
+        if not mid and params.get("target_hint"):
+            from jarvis.memory.models import MemoryQuery
+            scored, _ = msvc.search(MemoryQuery(text=str(params.get("target_hint")), top_k=1))
+            if scored:
+                mid = scored[0].record.memory_id
+        if not mid:
+            return ToolResult(success=False, output="Could not identify which memory to update.", error="not_found")
+        try:
+            updated = msvc.update_memory(mid, title=title, content=content, confirm_override=True)
+            return ToolResult(
+                success=True,
+                output=f"Updated memory [{updated.memory_id}] to v{updated.version}: '{updated.title}'.",
+                metadata={"memory_id": updated.memory_id, "version": updated.version},
+            )
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Could not update memory: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="memory_update",
+            description="Update an existing persistent memory while preserving historical versions.",
+            input_schema={
+                "memory_id": {"type": "str", "required": True},
+                "title": {"type": "str", "required": False},
+                "content": {"type": "str", "required": False},
+            },
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_memory_update_handler,
+        )
+    )
+
+    tools.register(
+        ToolDefinition(
+            name="update_memory_nl",
+            description="Update a matching structured memory from natural-language phrasing.",
+            input_schema={
+                "target_hint": {"type": "str", "required": False},
+                "content": {"type": "str", "required": False},
+                "query": {"type": "str", "required": False},
+            },
+            output_schema={"message": {"type": "str"}},
+            risk_level=RiskLevel.REVERSIBLE,
+            is_read_only=False,
+            is_reversible=True,
+            handler=_memory_update_handler,
+        )
+    )
+
+    def _memory_lifecycle_factory(mode: str) -> Callable[[Dict[str, Any]], ToolResult]:
+        def _handler(params: Dict[str, Any]) -> ToolResult:
+            msvc = getattr(assistant, "memory_service", None)
+            if msvc is None:
+                return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+            mid = str(params.get("memory_id") or "").strip()
+            if not mid and params.get("target_hint"):
+                from jarvis.memory.models import MemoryQuery
+                scored, _ = msvc.search(MemoryQuery(text=str(params.get("target_hint")), top_k=1))
+                if scored:
+                    mid = scored[0].record.memory_id
+            if not mid:
+                return ToolResult(success=False, output="No matching memory ID found.", error="not_found")
+            try:
+                if mode == "confirm":
+                    rec = msvc.confirm_memory(mid)
+                    return ToolResult(success=True, output=f"Confirmed memory [{rec.memory_id}]: '{rec.title}'.")
+                if mode == "reject":
+                    rec = msvc.reject_memory(mid)
+                    return ToolResult(success=True, output=f"Rejected memory [{rec.memory_id}]: '{rec.title}'.")
+                if mode == "archive":
+                    rec = msvc.archive_memory(mid)
+                    return ToolResult(success=True, output=f"Archived memory [{rec.memory_id}]: '{rec.title}'.")
+                msvc.delete_memory(mid)
+                return ToolResult(
+                    success=True,
+                    output=f"Permanently deleted memory [{mid}] and purged its associated embeddings.",
+                    metadata={"deleted_id": mid},
+                )
+            except Exception as exc:
+                return ToolResult(success=False, output=f"Memory {mode} failed: {exc}", error=str(exc))
+
+        return _handler
+
+    for m_tool, m_mode, m_desc, m_risk, m_perm in (
+        ("memory_confirm", "confirm", "Confirm a candidate or AI-inferred memory.", RiskLevel.REVERSIBLE, False),
+        ("memory_reject", "reject", "Reject a candidate or AI-inferred memory.", RiskLevel.REVERSIBLE, False),
+        ("memory_archive", "archive", "Archive a memory record.", RiskLevel.REVERSIBLE, False),
+        ("memory_delete", "delete", "Permanently delete a memory and its cached embeddings.", RiskLevel.SYSTEM_CONFIG, True),
+        ("forget_memory", "delete", "Forget and delete a matching persistent memory (requires confirmation).", RiskLevel.SYSTEM_CONFIG, True),
+    ):
+        tools.register(
+            ToolDefinition(
+                name=m_tool,
+                description=m_desc,
+                input_schema={
+                    "memory_id": {"type": "str", "required": False},
+                    "target_hint": {"type": "str", "required": False},
+                },
+                output_schema={"message": {"type": "str"}},
+                risk_level=m_risk,
+                permission_required=m_perm,
+                is_read_only=False,
+                is_reversible=(m_mode != "delete"),
+                handler=_memory_lifecycle_factory(m_mode),
+            )
+        )
+
+    def _memory_export_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        try:
+            json_text = msvc.export_memories(
+                include_restricted=bool(params.get("include_restricted", False)),
+                explicit_restricted_unlock=bool(params.get("explicit_restricted_unlock", False)),
+                project_id=str(params.get("project_id") or "").strip() or None,
+                limit=int(params.get("limit") or 200),
+            )
+            return ToolResult(success=True, output=json_text)
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Export blocked: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="memory_export",
+            description="Export non-restricted persistent memories as structured JSON.",
+            input_schema={
+                "project_id": {"type": "str", "required": False},
+                "include_restricted": {"type": "bool", "required": False},
+                "explicit_restricted_unlock": {"type": "bool", "required": False},
+                "limit": {"type": "int", "required": False},
+            },
+            output_schema={"json": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_export_handler,
+        )
+    )
+
+    def _memory_project_search_handler(params: Dict[str, Any]) -> ToolResult:
+        return _memory_search_handler(
+            {
+                "category": "PROJECT",
+                "project_id": params.get("project_id", ""),
+                "query": params.get("query", ""),
+                "limit": params.get("limit", 10),
+            }
+        )
+
+    tools.register(
+        ToolDefinition(
+            name="memory_project_search",
+            description="Search memories grouped under a specific project identifier.",
+            input_schema={
+                "project_id": {"type": "str", "required": False},
+                "query": {"type": "str", "required": False},
+                "limit": {"type": "int", "required": False},
+            },
+            output_schema={"results": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_project_search_handler,
+        )
+    )
+
+    def _memory_related_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        mid = str(params.get("memory_id") or "").strip()
+        if not mid:
+            return ToolResult(success=False, output="memory_id is required.", error="missing_id")
+        try:
+            items = msvc.get_related_memories(mid)
+            if not items:
+                return ToolResult(success=True, output=f"No related memories linked to {mid}.")
+            lines = [f"Related memories for [{mid}]:"]
+            for r in items:
+                lines.append(f"• [{r.memory_id}] ({r.category.value}) {r.title}")
+            return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(items)})
+        except Exception as exc:
+            return ToolResult(success=False, output=f"Lookup failed: {exc}", error=str(exc))
+
+    tools.register(
+        ToolDefinition(
+            name="memory_related",
+            description="Retrieve memories related by explicit links or shared project identity.",
+            input_schema={"memory_id": {"type": "str", "required": True}},
+            output_schema={"related": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_related_handler,
+        )
+    )
+
+    def _memory_stats_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        st = msvc.get_statistics()
+        text = (
+            f"Memory Statistics:\n"
+            f"• Total: {st.total_memories} (Active={st.active_memories}, Candidates={st.candidate_memories}, "
+            f"Archived={st.archived_memories}, Expired={st.expired_memories}, Open Conflicts={st.open_conflicts})\n"
+            f"• FTS5 Index: {'Enabled' if st.fts_available else 'Disabled'} | "
+            f"Local Embeddings: {'Ready (' + st.semantic_model + ')' if st.semantic_available else 'Fallback (' + st.semantic_status_message + ')'}"
+        )
+        return ToolResult(success=True, output=text)
+
+    tools.register(
+        ToolDefinition(
+            name="memory_statistics",
+            description="Report persistent memory inventory, category counts, FTS5 and embedding status.",
+            input_schema={},
+            output_schema={"summary": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_memory_stats_handler,
+        )
+    )
+
+    def _explain_used_handler(params: Dict[str, Any]) -> ToolResult:
+        msvc = getattr(assistant, "memory_service", None)
+        if msvc is None:
+            return ToolResult(success=False, output="Memory subsystem unavailable.", error="no_memory_service")
+        from jarvis.memory.memory_provenance import format_provenance_badge
+        scored, diag = msvc.get_last_used_memories(str(params.get("session_id") or "default"))
+        if not scored:
+            return ToolResult(
+                success=True,
+                output="No stored persistent memories were injected for the previous response, Sir.",
+                metadata={"count": 0},
+            )
+        lines = [f"Memories used to ground the previous response ({len(scored)}):"]
+        for s in scored:
+            r = s.record
+            lines.append(
+                f"• [{r.memory_id}] {r.title} ({r.category.value}, {format_provenance_badge(r)}, score={s.total_score:.2f})"
+            )
+        return ToolResult(success=True, output="\n".join(lines), metadata={"count": len(scored)})
+
+    tools.register(
+        ToolDefinition(
+            name="explain_used_memories",
+            description="Show the exact memories and provenance used to answer the previous request.",
+            input_schema={"session_id": {"type": "str", "required": False}},
+            output_schema={"memories": {"type": "str"}},
+            risk_level=RiskLevel.READ_ONLY,
+            is_read_only=True,
+            handler=_explain_used_handler,
+        )
+    )
+
     logger.info(f"Registered {len(tools.list_tool_names())} standard tools in ToolRegistry.")

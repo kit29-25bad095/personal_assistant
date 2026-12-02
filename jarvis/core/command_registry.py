@@ -213,6 +213,36 @@ class CommandRegistry:
             description="Summarize scheduled tasks status and recent failures",
             is_sensitive=False,
         ),
+        "remember_memory": IntentDefinition(
+            name="remember_memory",
+            description="Store a persistent structured user fact, preference, project memory, or workflow",
+            is_sensitive=False,
+            allowed_params=["content", "category", "project_id", "title"],
+        ),
+        "query_memory": IntentDefinition(
+            name="query_memory",
+            description="Retrieve and search persistent structured memories across categories and projects",
+            is_sensitive=False,
+            allowed_params=["query", "category", "project_id"],
+        ),
+        "update_memory_nl": IntentDefinition(
+            name="update_memory_nl",
+            description="Update an existing structured memory record",
+            is_sensitive=False,
+            allowed_params=["target_hint", "content", "query"],
+        ),
+        "forget_memory": IntentDefinition(
+            name="forget_memory",
+            description="Delete a persistent memory matching the user's request",
+            is_sensitive=True,
+            requires_confirmation=True,
+            allowed_params=["target_hint", "query"],
+        ),
+        "explain_used_memories": IntentDefinition(
+            name="explain_used_memories",
+            description="Inspect the retrieved memories used to ground the previous response",
+            is_sensitive=False,
+        ),
     }
 
     @classmethod

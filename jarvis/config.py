@@ -156,6 +156,25 @@ class JarvisConfig:
             os.getenv("JARVIS_DB_PATH", "data/jarvis.db")
         )
     )
+    memory_semantic_enabled: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_MEMORY_SEMANTIC_ENABLED", "true").lower()
+        in ("1", "true", "yes", "on")
+    )
+    ollama_embedding_model: Optional[str] = field(
+        default_factory=lambda: os.getenv("JARVIS_EMBEDDING_MODEL") or None
+    )
+    memory_temp_ttl_hours: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_MEMORY_TEMP_TTL_HOURS", "24"))
+    )
+    memory_episodic_archive_days: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_MEMORY_EPISODIC_ARCHIVE_DAYS", "90"))
+    )
+    memory_max_context_chars: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_MEMORY_MAX_CONTEXT_CHARS", "2400"))
+    )
+    memory_max_context_items: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_MEMORY_MAX_CONTEXT_ITEMS", "6"))
+    )
 
     # Safety & Confirmation Safeguards
     require_confirmation: bool = field(

@@ -192,6 +192,70 @@ class IntentRouter:
                     requires_confirmation=False,
                 )
 
+        # Check Phase T9 Structured Memory Intents (before schedule/fallback routes)
+        from jarvis.memory.nl_memory import parse_memory_command
+        mem_cmd = parse_memory_command(clean)
+        if mem_cmd is not None:
+            if mem_cmd.intent == "remember_memory":
+                return RoutedIntent(
+                    name="remember_memory",
+                    confidence=0.96,
+                    parameters={
+                        "content": mem_cmd.content,
+                        "category": mem_cmd.category.value if mem_cmd.category else "",
+                    },
+                    matched_phrase=clean,
+                    is_sensitive=False,
+                    requires_confirmation=False,
+                )
+            elif mem_cmd.intent == "query_memory":
+                return RoutedIntent(
+                    name="query_memory",
+                    confidence=0.95,
+                    parameters={
+                        "query": mem_cmd.query,
+                        "category": mem_cmd.category.value if mem_cmd.category else "",
+                        "project_id": mem_cmd.project_id,
+                    },
+                    matched_phrase=clean,
+                    is_sensitive=False,
+                    requires_confirmation=False,
+                )
+            elif mem_cmd.intent == "update_memory":
+                return RoutedIntent(
+                    name="update_memory_nl",
+                    confidence=0.94,
+                    parameters={
+                        "target_hint": mem_cmd.target_hint,
+                        "content": mem_cmd.content,
+                        "query": mem_cmd.query,
+                    },
+                    matched_phrase=clean,
+                    is_sensitive=False,
+                    requires_confirmation=False,
+                )
+            elif mem_cmd.intent == "forget_memory":
+                return RoutedIntent(
+                    name="forget_memory",
+                    confidence=0.95,
+                    parameters={
+                        "target_hint": mem_cmd.target_hint,
+                        "query": mem_cmd.query,
+                    },
+                    matched_phrase=clean,
+                    is_sensitive=True,
+                    requires_confirmation=True,
+                )
+            elif mem_cmd.intent == "explain_used_memories":
+                return RoutedIntent(
+                    name="explain_used_memories",
+                    confidence=0.96,
+                    parameters={},
+                    matched_phrase=clean,
+                    is_sensitive=False,
+                    requires_confirmation=False,
+                )
+
         # Check Monitoring Alerts Queries: "what alerts do i have", "show recent system alerts", "list alerts"
         if re.search(
             r"\b(?:what\s+alerts\s+do\s+i\s+have|show\s+(?:recent\s+)?(?:system\s+)?alerts|list\s+alerts|my\s+alerts)\b",

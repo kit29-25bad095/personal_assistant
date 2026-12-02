@@ -208,6 +208,11 @@ class AgentOrchestrator:
                     "disable_monitor": "disable_monitor",
                     "explain_alert": "explain_alert",
                     "scheduler_health_summary": "scheduler_health_summary",
+                    "remember_memory": "remember_memory",
+                    "query_memory": "query_memory",
+                    "update_memory_nl": "update_memory_nl",
+                    "forget_memory": "forget_memory",
+                    "explain_used_memories": "explain_used_memories",
                     "start_developer_agent": "start_developer_agent",
                 }
                 action_name = action_map.get(tool_name)
@@ -281,6 +286,7 @@ class AgentOrchestrator:
             "system_restart": "restart your computer",
             "clear_memory": f"clear session conversation memory for '{session_id}'",
             "clean_system_cache": "purge temporary system cache files",
+            "forget_memory": "permanently delete persistent memory matching your request",
         }
         desc = desc_map.get(name, f"execute action '{name}'")
 

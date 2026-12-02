@@ -79,6 +79,25 @@ class JarvisAssistant:
         self.memory = MemoryRepository(self.db)
         self.conv_manager = ConversationManager(self.memory)
 
+        from jarvis.memory.memory_policy import MemoryPolicyConfig
+        from jarvis.memory.memory_service import MemoryService
+
+        mem_policy_cfg = MemoryPolicyConfig(
+            default_temp_ttl_hours=self.config.memory_temp_ttl_hours,
+            episodic_archive_days=self.config.memory_episodic_archive_days,
+            max_context_chars=self.config.memory_max_context_chars,
+            max_context_memories=self.config.memory_max_context_items,
+        )
+        self.memory_service = MemoryService(
+            db=self.db,
+            legacy_memory=self.memory,
+            policy_config=mem_policy_cfg,
+            ollama_base_url=self.config.ollama_base_url,
+            embedding_model=self.config.ollama_embedding_model,
+            semantic_enabled=self.config.memory_semantic_enabled,
+        )
+        self.memory_service.start(run_initial_maintenance=True)
+
         # Languages & Policies
         self.policy_manager = LanguagePolicyManager(
             default_fallback=self.config.fallback_language
@@ -159,6 +178,7 @@ class JarvisAssistant:
         self.context_builder = ContextBuilder(
             memory=self.memory,
             conv_manager=self.conv_manager,
+            memory_service=self.memory_service,
         )
 
         # Intelligent Task Planner (Phase T5)
@@ -209,6 +229,11 @@ class JarvisAssistant:
         )
         self.monitoring_service.start()
 
+        # Wire Phase T9 reference listeners into T6 Execution, T7 Scheduler & T8 Monitoring
+        self.memory_service.attach_t6_execution(self.execution_manager.events)
+        self.memory_service.attach_t7_scheduler(self.scheduler_service.events)
+        self.memory_service.attach_t8_monitoring(self.monitoring_service.events)
+
         self.orchestrator = AgentOrchestrator(
             tool_registry=self.tool_registry,
             context_builder=self.context_builder,
@@ -233,6 +258,11 @@ class JarvisAssistant:
 
     def stop(self) -> None:
         """Cleanly shutdown background services."""
+        if hasattr(self, "memory_service") and self.memory_service is not None:
+            try:
+                self.memory_service.stop(timeout=3.0)
+            except Exception as e:
+                logger.debug(f"Error stopping memory service: {e}")
         if hasattr(self, "monitoring_service") and self.monitoring_service is not None:
             try:
                 self.monitoring_service.stop(timeout=3.0)
