@@ -119,3 +119,53 @@ class DatabaseManager:
                 raise
             finally:
                 conn.close()
+
+    def verify_integrity(self) -> tuple[bool, str]:
+        """Run SQLite PRAGMA integrity_check safely without throwing."""
+        try:
+            conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+            try:
+                rows = conn.execute("PRAGMA integrity_check;").fetchall()
+                msgs = [str(r[0]) for r in rows] if rows else []
+                ok = msgs == ["ok"]
+                return ok, "; ".join(msgs) if msgs else "no integrity rows returned"
+            finally:
+                conn.close()
+        except Exception as exc:
+            return False, str(exc)
+
+    def backup_to(self, dest_path: str | Path) -> Path:
+        """Create a consistent SQLite online backup of this WAL database."""
+        target = Path(dest_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            src_conn = self.get_connection()
+            dst_conn = sqlite3.connect(str(target), timeout=15.0)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        return target
+
+    def restore_from(self, src_path: str | Path) -> None:
+        """Validate source backup integrity and safely restore into active database."""
+        source = Path(src_path)
+        if not source.is_file():
+            raise FileNotFoundError(f"Backup file does not exist: {source}")
+        probe = sqlite3.connect(str(source), timeout=5.0)
+        try:
+            rows = probe.execute("PRAGMA integrity_check;").fetchall()
+            if [str(r[0]) for r in rows] != ["ok"]:
+                raise sqlite3.DatabaseError(f"Backup failed integrity check: {rows}")
+        finally:
+            probe.close()
+
+        with self._lock:
+            src_conn = sqlite3.connect(str(source), timeout=15.0)
+            dst_conn = self.get_connection()
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()

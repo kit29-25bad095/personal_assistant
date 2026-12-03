@@ -82,7 +82,16 @@ class JarvisAssistant:
         self.config = config or get_default_config()
         self._lifecycle = LifecycleTracker()
         self._stop_lock = threading.Lock()
+        self._listeners_lock = threading.Lock()
+        self.notification_listeners: List[Callable[[Dict[str, Any]], None]] = []
+        try:
+            self._init_subsystems()
+            self._lifecycle.transition(LifecycleState.READY)
+        except Exception:
+            self.stop()
+            raise
 
+    def _init_subsystems(self) -> None:
         # Database & Memory
         self.db = DatabaseManager(self.config.db_path)
         self.memory = MemoryRepository(self.db)
@@ -167,7 +176,6 @@ class JarvisAssistant:
             )
 
         # Reminder Background Scheduler
-        self.notification_listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.scheduler = ReminderScheduler(
             repository=self.memory,
             on_reminder_due=self._handle_reminder_due,
@@ -292,7 +300,6 @@ class JarvisAssistant:
             max_input_length=8000,
             authorization_service=self.authorization_service,
         )
-        self._lifecycle.transition(LifecycleState.READY)
 
     @property
     def lifecycle_state(self) -> LifecycleState:
@@ -305,15 +312,17 @@ class JarvisAssistant:
 
     def register_notification_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
         """Register a callback (e.g. GUI signal) for real-time due reminders and system alerts."""
-        if listener not in self.notification_listeners:
-            self.notification_listeners.append(listener)
+        with self._listeners_lock:
+            if listener not in self.notification_listeners:
+                self.notification_listeners.append(listener)
 
     def unregister_notification_listener(self, listener: Callable[[Dict[str, Any]], None]) -> None:
         """Unregister a previously registered notification callback idempotently."""
-        try:
-            self.notification_listeners.remove(listener)
-        except ValueError:
-            pass
+        with self._listeners_lock:
+            try:
+                self.notification_listeners.remove(listener)
+            except ValueError:
+                pass
 
     def execute_plan(self, plan: Any, execute_async: bool = False) -> Any:
         """Execute a validated TaskPlan through the durable execution engine."""
@@ -388,7 +397,9 @@ class JarvisAssistant:
         """Forward proactive monitoring alert locally to UI notification listeners."""
         enriched = dict(payload)
         enriched.setdefault("kind", "monitoring_alert")
-        for listener in list(self.notification_listeners):
+        with self._listeners_lock:
+            listeners = list(self.notification_listeners)
+        for listener in listeners:
             try:
                 listener(enriched)
             except Exception as exc:
@@ -410,7 +421,9 @@ class JarvisAssistant:
 
         enriched = dict(reminder)
         enriched.setdefault("kind", "reminder")
-        for listener in list(self.notification_listeners):
+        with self._listeners_lock:
+            listeners = list(self.notification_listeners)
+        for listener in listeners:
             try:
                 listener(enriched)
             except Exception as exc:
@@ -555,9 +568,28 @@ class JarvisAssistant:
         if is_audio:
             if hasattr(self, "voice_state"):
                 self.voice_state.force_state(VoiceState.TRANSCRIBING)
-            stt: STTResult = self.recognizer.transcribe_file(
-                user_input, force_language=force_language
-            )
+            try:
+                stt: STTResult = self.recognizer.transcribe_file(
+                    user_input, force_language=force_language
+                )
+            except Exception as exc:
+                self._lifecycle.record_error(
+                    subsystem="voice_stt",
+                    message=str(exc),
+                    code="STT_TRANSCRIBE_ERROR",
+                    correlation_id=correlation_id,
+                )
+                if hasattr(self, "voice_state"):
+                    self.voice_state.force_state(VoiceState.IDLE)
+                return AssistantResult(
+                    text="Speech recognition encountered an audio/timeout issue, Sir. Text commands remain operational.",
+                    response_language=force_language or "en",
+                    detected_language=force_language or "en",
+                    confidence=0.0,
+                    is_code_switched=False,
+                    action_executed="stt_error_recovered",
+                    metadata={"correlation_id": correlation_id, "error_code": "STT_TRANSCRIBE_ERROR"},
+                )
             raw_text = stt.text
             detected_lang = stt.detected_language
             confidence = stt.confidence

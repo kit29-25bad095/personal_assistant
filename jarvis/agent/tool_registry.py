@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -67,6 +68,7 @@ class ToolRegistry:
     def __init__(self, authorization_service: Optional[Any] = None) -> None:
         self._tools: Dict[str, ToolDefinition] = {}
         self._authorization_service: Optional[Any] = authorization_service
+        self._lock = threading.RLock()
 
     def attach_authorization_service(self, authorization_service: Any) -> None:
         """Bind the central Phase T11 authorization service for fail-closed tool enforcement."""
@@ -77,30 +79,37 @@ class ToolRegistry:
         clean_name = tool.name.strip().lower()
         if not clean_name:
             raise ValueError("Tool name cannot be empty.")
-        self._tools[clean_name] = tool
+        with self._lock:
+            self._tools[clean_name] = tool
         logger.debug(f"Registered tool '{clean_name}' (Risk: {tool.risk_level.value})")
 
     def unregister(self, name: str) -> bool:
         """Remove a tool from the registry."""
         clean_name = name.strip().lower()
-        return self._tools.pop(clean_name, None) is not None
+        with self._lock:
+            return self._tools.pop(clean_name, None) is not None
 
     def get(self, name: str) -> Optional[ToolDefinition]:
         """Fetch tool definition by name."""
-        return self._tools.get(name.strip().lower())
+        with self._lock:
+            return self._tools.get(name.strip().lower())
 
     def list_tools(self) -> List[ToolDefinition]:
         """Return list of all registered tool definitions."""
-        return list(self._tools.values())
+        with self._lock:
+            return list(self._tools.values())
 
     def list_tool_names(self) -> List[str]:
         """Return all registered tool names."""
-        return list(self._tools.keys())
+        with self._lock:
+            return list(self._tools.keys())
 
     def get_tool_catalog_for_prompt(self) -> str:
         """Format registered tools as structured text for LLM reasoning."""
+        with self._lock:
+            tools_snapshot = list(self._tools.values())
         lines = []
-        for tool in self._tools.values():
+        for tool in tools_snapshot:
             params = []
             for p_name, p_meta in tool.input_schema.items():
                 req = "required" if p_meta.get("required", False) else "optional"
@@ -192,7 +201,20 @@ class ToolRegistry:
                     "permission_required": bool(tool.permission_required) if tool else True,
                 },
             )
-            decision = self._authorization_service.authorize(subj, req)
+            try:
+                decision = self._authorization_service.authorize(subj, req)
+            except Exception as exc:
+                logger.error(f"Central authorization service failure for '{tool_name}': {exc}")
+                return ToolResult(
+                    success=False,
+                    output=None,
+                    error=f"Authorization service error; execution denied (fail-closed): {exc}",
+                    is_verified=False,
+                    metadata={
+                        "decision": "DENY",
+                        "policy_rule": "AUTH_SERVICE_UNAVAILABLE",
+                    },
+                )
             if not decision.allowed:
                 return ToolResult(
                     success=False,
