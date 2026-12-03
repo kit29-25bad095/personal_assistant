@@ -1,0 +1,7 @@
+# Phase T14 — Defect Register
+
+| Defect ID | Severity | Affected File | Root Cause | Resolution Applied | Verification | Status |
+| :--- | :---: | :--- | :--- | :--- | :--- | :--- |
+| **DEFECT-T14-001** | **HIGH** | `jarvis/config.py`, `jarvis/core/paths.py` | Importing `jarvis.core.paths` from `jarvis/config.py` triggered `jarvis/core/__init__.py` -> `assistant.py` -> `jarvis.config` partial import circular failure (`ImportError`) at `main.py --version` / `--validate-config`. | Moved canonical implementation to cycle-free `jarvis/paths.py` and kept `jarvis/core/paths.py` as a clean re-export module. | `main.py --version`, `main.py --validate-config`, and all `tests/production` pass cleanly. | **FIXED & VERIFIED** |
+| **DEFECT-T14-002** | **MEDIUM** | `packaging/uninstall_preserve_data.ps1` | PowerShell `Remove-Item -Path $InstallDir` and `Test-Path $InstallDir` mishandled Windows 8.3 short paths (`C:\Users\MAYAP~1\...`) causing `PSArgumentException`. | Switched both `Test-Path` and `Remove-Item` checks to `-LiteralPath` across install and user-data paths. | `test_packaging_spec_valid_and_uninstaller_preserves_user_data` passes cleanly. | **FIXED & VERIFIED** |
+| **DEFECT-T14-003** | **LOW** | `packaging/jarvis.spec` | Non-raw docstring `\PersonalJARVIS` triggered Python 3.12 `SyntaxWarning: invalid escape sequence '\P'` during AST inspection. | Changed spec header docstring to raw string `r"""..."""`. | Zero syntax warnings on AST parse & `tests/production`. | **FIXED & VERIFIED** |

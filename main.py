@@ -25,13 +25,14 @@ if sys.stderr and hasattr(sys.stderr, "reconfigure"):
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).parent.resolve()))
 
-from jarvis.config import JarvisConfig, get_default_config
+from jarvis.__version__ import __version__, get_build_info
+from jarvis.config import ConfigValidationError, JarvisConfig, get_default_config
 from jarvis.core.assistant import JarvisAssistant
 from jarvis.core.lifecycle import SingleInstanceGuard
 from jarvis.languages.registry import LanguageRegistry
 from jarvis.ui.main_window import run_cli_hud, run_gui
 from jarvis.utils.diagnostics import get_audio_devices, get_system_vitals
-from jarvis.utils.logging_config import setup_logging
+from jarvis.utils.logging_config import export_diagnostic_bundle, setup_logging
 
 try:
     import PySide6  # noqa: F401
@@ -74,6 +75,27 @@ def parse_arguments() -> argparse.Namespace:
         "--allow-multiple",
         action="store_true",
         help="Allow launching a second GUI instance even if the instance lock is held",
+    )
+    parser.add_argument(
+        "--version",
+        action="store_true",
+        help="Print application version and build information and exit",
+    )
+    parser.add_argument(
+        "--validate-config",
+        action="store_true",
+        help="Validate configuration and print redacted environment diagnostics",
+    )
+    parser.add_argument(
+        "--backup-db",
+        action="store_true",
+        help="Create a verified hot SQLite backup in backups/ and exit",
+    )
+    parser.add_argument(
+        "--export-diagnostics",
+        type=str,
+        default=None,
+        help="Export a secret-redacted diagnostic JSON bundle to the given path and exit",
     )
     return parser.parse_args()
 
@@ -150,20 +172,61 @@ def run_diagnostics(assistant: JarvisAssistant) -> int:
 
 
 def main() -> int:
-    setup_logging(log_file="data/logs/jarvis.log")
     args = parse_arguments()
+    if args.version:
+        import json
+
+        print(json.dumps(get_build_info(), indent=2))
+        return 0
+
     config = get_default_config()
+    config_errors = config.validate(strict=False)
+    setup_logging(log_file=config.app_paths.log_file)
+
+    if args.validate_config:
+        import json
+
+        payload = {
+            "valid": len(config_errors) == 0,
+            "errors": config_errors,
+            "config": config.to_redacted_dict(),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0 if not config_errors else 2
+
+    if config_errors and config.environment == "production":
+        for err in config_errors:
+            print(f"[JARVIS CONFIG ERROR]: {err}", file=sys.stderr)
+        return 2
 
     instance_guard: SingleInstanceGuard | None = None
-    will_launch_gui = not (args.check or args.query or args.cli) and (args.gui or PYSIDE6_AVAILABLE)
+    will_launch_gui = (
+        not (args.check or args.query or args.cli or args.backup_db or args.export_diagnostics)
+        and (args.gui or PYSIDE6_AVAILABLE)
+    )
     if will_launch_gui and not args.allow_multiple:
-        instance_guard = SingleInstanceGuard()
+        instance_guard = SingleInstanceGuard(lock_path=config.app_paths.lock_file)
         if not instance_guard.acquire():
             print("[JARVIS] Another desktop instance is already running (pass --allow-multiple to override).")
             return 1
 
     assistant = JarvisAssistant(config)
     try:
+        if args.backup_db:
+            bak_path, meta_path = assistant.db.backup_with_metadata(
+                config.app_paths.backups_dir,
+                app_version=__version__,
+                tag="cli",
+            )
+            print(f"[+] Verified SQLite backup saved: {bak_path}")
+            print(f"[+] Backup metadata saved: {meta_path}")
+            return 0
+
+        if args.export_diagnostics:
+            out_path = export_diagnostic_bundle(assistant, Path(args.export_diagnostics))
+            print(f"[+] Redacted diagnostic bundle written: {out_path}")
+            return 0
+
         if args.check:
             return run_diagnostics(assistant)
 

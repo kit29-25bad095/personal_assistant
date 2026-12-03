@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import sqlite3
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("jarvis.memory.database")
 
 
-class DatabaseManager:
-    """Manages SQLite connection lifecycle, schemas, and thread safety."""
+class IncompatibleSchemaError(sqlite3.DatabaseError):
+    """Raised when an existing database schema version exceeds supported application schema."""
 
-    SCHEMA_VERSION = 2
+
+class DatabaseManager:
+    """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
+
+    SCHEMA_VERSION = 3
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -102,23 +109,141 @@ class DatabaseManager:
                         );
                         """
                     )
-                    # Check and migrate columns on reminders table if needed
-                    cols = [row["name"] for row in conn.execute("PRAGMA table_info(reminders)").fetchall()]
-                    if "delivered_at" not in cols:
-                        conn.execute("ALTER TABLE reminders ADD COLUMN delivered_at TEXT")
+                    # Ordered schema version compatibility check & migrations
+                    existing_ver = self._read_schema_version_unlocked(conn)
+                    if existing_ver is not None and existing_ver > self.SCHEMA_VERSION:
+                        raise IncompatibleSchemaError(
+                            f"Database schema version v{existing_ver} is newer than supported v{self.SCHEMA_VERSION}. "
+                            "Upgrade application before opening this database."
+                        )
 
-                    # Record schema meta
-                    from datetime import datetime, timezone
-                    now_iso = datetime.now(timezone.utc).isoformat()
-                    conn.execute(
-                        "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
-                        (self.SCHEMA_VERSION, now_iso),
-                    )
+                    self._run_migrations_unlocked(conn, existing_ver)
             except Exception as exc:
                 logger.error(f"Failed to initialize SQLite schema: {exc}")
                 raise
             finally:
                 conn.close()
+
+    def _read_schema_version_unlocked(self, conn: sqlite3.Connection) -> Optional[int]:
+        row = conn.execute("SELECT MAX(version) AS ver FROM schema_meta").fetchone()
+        if row and row["ver"] is not None:
+            return int(row["ver"])
+        return None
+
+    def get_schema_version(self) -> int:
+        """Return currently recorded schema version."""
+        with self._lock:
+            conn = self.get_connection()
+            try:
+                return self._read_schema_version_unlocked(conn) or 0
+            finally:
+                conn.close()
+
+    def _run_migrations_unlocked(self, conn: sqlite3.Connection, existing_ver: Optional[int]) -> None:
+        """Execute transactional ordered migrations while preserving existing user data."""
+        current = existing_ver or 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS migration_history (
+                version INTEGER PRIMARY KEY,
+                description TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+
+        # Create automatic pre-upgrade backup when migrating an existing populated database
+        if 0 < current < self.SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
+            try:
+                bdir = self.db_path.parent / "backups"
+                bdir.mkdir(parents=True, exist_ok=True)
+                pre_bak = bdir / f"pre_migrate_v{current}_to_v{self.SCHEMA_VERSION}.db"
+                dst_conn = sqlite3.connect(str(pre_bak), timeout=10.0)
+                try:
+                    conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+            except Exception as exc:
+                logger.warning(f"Pre-migration backup note: {exc}")
+
+        if current < 2:
+            cols = [row["name"] for row in conn.execute("PRAGMA table_info(reminders)").fetchall()]
+            if "delivered_at" not in cols:
+                conn.execute("ALTER TABLE reminders ADD COLUMN delivered_at TEXT")
+            conn.execute(
+                "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+                (2, "Add reminders.delivered_at column", now_iso),
+            )
+
+        if current < 3:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS db_backup_meta (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    backup_path TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+                (3, "Add versioned migration_history and db_backup_meta tracking", now_iso),
+            )
+
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
+            (self.SCHEMA_VERSION, now_iso),
+        )
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def backup_with_metadata(
+        self,
+        backup_dir: str | Path,
+        *,
+        app_version: str = "1.0.0",
+        tag: str = "manual",
+    ) -> Tuple[Path, Path]:
+        """Create an online SQLite backup alongside a verifiable JSON metadata/checksum sidecar."""
+        ts_slug = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        safe_tag = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in tag)[:32] or "manual"
+        bdir = Path(backup_dir)
+        bdir.mkdir(parents=True, exist_ok=True)
+        bak_path = bdir / f"jarvis_v{self.SCHEMA_VERSION}_{safe_tag}_{ts_slug}.db"
+        self.backup_to(bak_path)
+        sha = self._sha256_file(bak_path)
+        meta = {
+            "app_version": app_version,
+            "schema_version": self.get_schema_version(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "sha256": sha,
+            "size_bytes": bak_path.stat().st_size,
+            "tag": safe_tag,
+        }
+        meta_path = bak_path.with_suffix(".meta.json")
+        meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        with self._lock:
+            conn = self.get_connection()
+            try:
+                with conn:
+                    conn.execute(
+                        "INSERT INTO db_backup_meta (backup_path, schema_version, sha256, created_at) VALUES (?, ?, ?, ?)",
+                        (str(bak_path), meta["schema_version"], sha, meta["created_at"]),
+                    )
+            finally:
+                conn.close()
+        return bak_path, meta_path
 
     def verify_integrity(self) -> tuple[bool, str]:
         """Run SQLite PRAGMA integrity_check safely without throwing."""

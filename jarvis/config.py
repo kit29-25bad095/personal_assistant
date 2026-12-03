@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
+from urllib.parse import urlparse
+
+from jarvis.paths import AppPaths, VALID_ENVIRONMENTS, detect_environment, resolve_app_paths
 
 try:
     from dotenv import load_dotenv
@@ -20,18 +23,22 @@ except ImportError:
 
 
 def _load_env_file(env_path: Optional[Path] = None) -> None:
-    """Load environment variables from .env if python-dotenv is available."""
+    """Load environment variables from production user config or local .env without overwriting OS env."""
     if _DOTENV_AVAILABLE:
-        if env_path is None:
-            # Look in current working directory or project root
-            cwd = Path.cwd()
-            candidate = cwd / ".env"
-            if candidate.exists():
-                load_dotenv(dotenv_path=candidate, override=False)
-            else:
-                load_dotenv(override=False)
-        else:
+        if env_path is not None:
             load_dotenv(dotenv_path=env_path, override=False)
+            return
+
+        env_mode = detect_environment()
+        paths = resolve_app_paths(environment=env_mode)
+        prod_env = paths.config_dir / ".env"
+        cwd_env = Path.cwd() / ".env"
+        if prod_env.exists():
+            load_dotenv(dotenv_path=prod_env, override=False)
+        elif cwd_env.exists():
+            load_dotenv(dotenv_path=cwd_env, override=False)
+        else:
+            load_dotenv(override=False)
 
 
 # Auto-load on module import
@@ -75,9 +82,23 @@ DEFAULT_ALLOWED_APPS: Dict[str, List[str]] = {
 }
 
 
+class ConfigValidationError(ValueError):
+    """Raised when strict startup validation finds invalid production settings."""
+
+
 @dataclass
 class JarvisConfig:
     """Master configuration structure for JARVIS."""
+
+    # Runtime Environment ('development', 'test', 'production')
+    environment: str = field(
+        default_factory=lambda: detect_environment()
+    )
+    data_dir: Optional[Path] = field(
+        default_factory=lambda: Path(os.getenv("JARVIS_DATA_DIR")).expanduser().resolve()
+        if os.getenv("JARVIS_DATA_DIR", "").strip()
+        else None
+    )
 
     # Identity
     name: str = field(
@@ -151,10 +172,10 @@ class JarvisConfig:
     )
 
     # Memory & Database
-    db_path: Path = field(
-        default_factory=lambda: Path(
-            os.getenv("JARVIS_DB_PATH", "data/jarvis.db")
-        )
+    db_path: Optional[Path] = field(
+        default_factory=lambda: Path(os.getenv("JARVIS_DB_PATH"))
+        if os.getenv("JARVIS_DB_PATH", "").strip()
+        else None
     )
     memory_semantic_enabled: bool = field(
         default_factory=lambda: os.getenv("JARVIS_MEMORY_SEMANTIC_ENABLED", "true").lower()
@@ -212,13 +233,115 @@ class JarvisConfig:
     integrations_approved_dirs_str: str = field(
         default_factory=lambda: os.getenv("JARVIS_APPROVED_INTEGRATION_DIRS", "")
     )
+    allow_unsafe_no_confirmation: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_ALLOW_UNSAFE_NO_CONFIRMATION", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
+    app_paths: AppPaths = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        """Resolve paths and ensure valid constraints."""
-        # Ensure database directory parent exists
-        if not self.db_path.is_absolute():
-            self.db_path = Path.cwd() / self.db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        """Resolve environment-separated paths safely and ensure required directories."""
+        raw_env = (self.environment or "development").strip().lower()
+        self.environment = raw_env if raw_env else "development"
+        self.app_paths = resolve_app_paths(
+            environment=self.environment,
+            base_dir=self.data_dir,
+            db_path=self.db_path,
+        )
+        self.db_path = self.app_paths.db_path
+        self.data_dir = self.app_paths.base_dir
+        self.app_paths.ensure_directories()
+
+    def validate(self, *, strict: bool = False) -> List[str]:
+        """Validate configuration safety, ranges, URLs, and production security defaults."""
+        errors: List[str] = []
+
+        if self.environment not in VALID_ENVIRONMENTS:
+            errors.append(f"Invalid environment '{self.environment}'; expected one of {sorted(VALID_ENVIRONMENTS)}.")
+
+        if self.llm_provider not in ("ollama", "openai", "groq", "mock"):
+            errors.append(f"Unsupported llm_provider '{self.llm_provider}'.")
+
+        if self.tts_engine not in ("local", "edge_tts", "mock"):
+            errors.append(f"Unsupported tts_engine '{self.tts_engine}'.")
+
+        if self.default_language not in SUPPORTED_LANGUAGES:
+            errors.append(f"Unsupported default_language '{self.default_language}'.")
+
+        if self.fallback_language not in SUPPORTED_LANGUAGES:
+            errors.append(f"Unsupported fallback_language '{self.fallback_language}'.")
+
+        if self.whisper_sample_rate < 8000 or self.whisper_sample_rate > 192000:
+            errors.append(f"whisper_sample_rate ({self.whisper_sample_rate}) must be within 8000..192000.")
+
+        if not (0.0 <= self.tts_volume <= 1.0):
+            errors.append(f"tts_volume ({self.tts_volume}) must be between 0.0 and 1.0.")
+
+        if self.tts_rate <= 0 or self.tts_rate > 600:
+            errors.append(f"tts_rate ({self.tts_rate}) must be within 1..600.")
+
+        if self.confirmation_timeout_seconds < 5:
+            errors.append("confirmation_timeout_seconds must be >= 5 seconds.")
+
+        if self.memory_temp_ttl_hours < 1:
+            errors.append("memory_temp_ttl_hours must be >= 1.")
+
+        if self.memory_episodic_archive_days < 1:
+            errors.append("memory_episodic_archive_days must be >= 1.")
+
+        if self.n8n_timeout_seconds <= 0:
+            errors.append("n8n_timeout_seconds must be > 0.")
+
+        for field_name, url_val in (
+            ("ollama_base_url", self.ollama_base_url),
+            ("openai_base_url", self.openai_base_url),
+            ("n8n_base_url", self.n8n_base_url),
+        ):
+            parsed = urlparse(url_val)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                errors.append(f"Invalid URL for {field_name}: '{url_val}'.")
+
+        if self.environment == "production" and not self.require_confirmation and not self.allow_unsafe_no_confirmation:
+            errors.append(
+                "Production security violation: require_confirmation cannot be disabled in production without explicit override."
+            )
+
+        if self.llm_provider == "openai" and not self.openai_api_key:
+            errors.append("llm_provider='openai' selected without OPENAI_API_KEY configured.")
+
+        if self.llm_provider == "groq" and not self.groq_api_key:
+            errors.append("llm_provider='groq' selected without GROQ_API_KEY configured.")
+
+        if strict and errors:
+            raise ConfigValidationError("; ".join(errors))
+        return errors
+
+    def to_redacted_dict(self) -> Dict[str, Any]:
+        """Return configuration snapshot safe for diagnostics/logs without plaintext secrets."""
+        return {
+            "environment": self.environment,
+            "name": self.name,
+            "wake_word": self.wake_word,
+            "default_language": self.default_language,
+            "fallback_language": self.fallback_language,
+            "llm_provider": self.llm_provider,
+            "ollama_base_url": self.ollama_base_url,
+            "ollama_model": self.ollama_model,
+            "openai_api_key": "[REDACTED]" if self.openai_api_key else None,
+            "openai_model": self.openai_model,
+            "groq_api_key": "[REDACTED]" if self.groq_api_key else None,
+            "groq_model": self.groq_model,
+            "tts_engine": self.tts_engine,
+            "whisper_model_size": self.whisper_model_size,
+            "require_confirmation": self.require_confirmation,
+            "confirmation_timeout_seconds": self.confirmation_timeout_seconds,
+            "n8n_enabled": self.n8n_enabled,
+            "n8n_webhook_secret": "[REDACTED]" if self.n8n_webhook_secret else None,
+            "db_path": str(self.db_path),
+            "data_dir": str(self.app_paths.base_dir),
+            "logs_dir": str(self.app_paths.logs_dir),
+            "backups_dir": str(self.app_paths.backups_dir),
+        }
 
     @property
     def allowed_app_names(self) -> Set[str]:
