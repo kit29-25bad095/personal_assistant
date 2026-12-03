@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -117,7 +117,30 @@ class DatabaseManager:
                             "Upgrade application before opening this database."
                         )
 
-                    self._run_migrations_unlocked(conn, existing_ver)
+                # Create automatic pre-upgrade backup before opening migration transaction
+                current = existing_ver or 0
+                if 0 < current < self.SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
+                    try:
+                        bdir = self.db_path.parent / "backups"
+                        bdir.mkdir(parents=True, exist_ok=True)
+                        pre_bak = bdir / f"pre_migrate_v{current}_to_v{self.SCHEMA_VERSION}.db"
+                        dst_conn = sqlite3.connect(str(pre_bak), timeout=10.0)
+                        try:
+                            conn.backup(dst_conn)
+                        finally:
+                            dst_conn.close()
+                    except Exception as exc:
+                        logger.warning(f"Pre-migration backup note: {exc}")
+
+                if current < self.SCHEMA_VERSION or existing_ver is None:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        self._run_migrations_unlocked(conn, existing_ver)
+                        conn.commit()
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.rollback()
+                        raise
             except Exception as exc:
                 logger.error(f"Failed to initialize SQLite schema: {exc}")
                 raise
@@ -154,20 +177,6 @@ class DatabaseManager:
             """
         )
 
-        # Create automatic pre-upgrade backup when migrating an existing populated database
-        if 0 < current < self.SCHEMA_VERSION and self.db_path.exists() and self.db_path.stat().st_size > 0:
-            try:
-                bdir = self.db_path.parent / "backups"
-                bdir.mkdir(parents=True, exist_ok=True)
-                pre_bak = bdir / f"pre_migrate_v{current}_to_v{self.SCHEMA_VERSION}.db"
-                dst_conn = sqlite3.connect(str(pre_bak), timeout=10.0)
-                try:
-                    conn.backup(dst_conn)
-                finally:
-                    dst_conn.close()
-            except Exception as exc:
-                logger.warning(f"Pre-migration backup note: {exc}")
-
         if current < 2:
             cols = [row["name"] for row in conn.execute("PRAGMA table_info(reminders)").fetchall()]
             if "delivered_at" not in cols:
@@ -194,9 +203,91 @@ class DatabaseManager:
                 (3, "Add versioned migration_history and db_backup_meta tracking", now_iso),
             )
 
+        if current < 4:
+            self._apply_v4_migration_unlocked(conn, now_iso)
+
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
             (self.SCHEMA_VERSION, now_iso),
+        )
+
+    def _apply_v4_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v3 -> v4 schema migration atomically for Gate 2 distributed tables."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS distributed_nodes (
+                node_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('hub', 'worker')),
+                hostname TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT '',
+                arch TEXT NOT NULL DEFAULT '',
+                os_version TEXT NOT NULL DEFAULT '',
+                app_version TEXT NOT NULL DEFAULT '1.0.0',
+                protocol_version TEXT NOT NULL DEFAULT '1.0',
+                min_protocol_version TEXT NOT NULL DEFAULT '1.0',
+                max_protocol_version TEXT NOT NULL DEFAULT '1.0',
+                schema_version INTEGER NOT NULL DEFAULT 4 CHECK(schema_version >= 1),
+                registration_state TEXT NOT NULL CHECK(
+                    registration_state IN ('UNREGISTERED', 'PENDING', 'REGISTERED', 'REMOVED')
+                ),
+                trust_state TEXT NOT NULL CHECK(
+                    trust_state IN ('UNTRUSTED', 'PAIRING_PENDING', 'TRUSTED', 'DEGRADED', 'INCOMPATIBLE', 'REVOKED')
+                ),
+                connection_state TEXT NOT NULL DEFAULT 'OFFLINE' CHECK(
+                    connection_state IN ('ONLINE', 'DEGRADED', 'OFFLINE', 'UNTRUSTED', 'REVOKED', 'INCOMPATIBLE')
+                ),
+                capabilities_hash TEXT NOT NULL DEFAULT '',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                last_seen_at TEXT,
+                registered_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                revoked_at TEXT,
+                revoked_by TEXT NOT NULL DEFAULT '',
+                revocation_reason TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_nodes_trust ON distributed_nodes(trust_state, connection_state)",
+            "CREATE INDEX IF NOT EXISTS idx_dist_nodes_role ON distributed_nodes(role, registration_state)",
+            """
+            CREATE TABLE IF NOT EXISTS node_capabilities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                node_id TEXT NOT NULL REFERENCES distributed_nodes(node_id) ON DELETE CASCADE,
+                capability_name TEXT NOT NULL,
+                capability_version TEXT NOT NULL DEFAULT '1.0.0',
+                risk_tier TEXT NOT NULL CHECK(
+                    risk_tier IN ('READ_ONLY', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')
+                ),
+                requires_local_approval INTEGER NOT NULL DEFAULT 1 CHECK(requires_local_approval IN (0, 1)),
+                platform_constraints_json TEXT NOT NULL DEFAULT '{}',
+                description TEXT NOT NULL DEFAULT '',
+                declared_at TEXT NOT NULL,
+                UNIQUE(node_id, capability_name)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_node_caps_node ON node_capabilities(node_id)",
+            "CREATE INDEX IF NOT EXISTS idx_node_caps_name ON node_capabilities(capability_name)",
+            """
+            CREATE TABLE IF NOT EXISTS node_credentials_metadata (
+                cred_id TEXT PRIMARY KEY,
+                node_id TEXT NOT NULL REFERENCES distributed_nodes(node_id) ON DELETE CASCADE,
+                credential_kind TEXT NOT NULL,
+                credential_target TEXT NOT NULL UNIQUE,
+                backend_name TEXT NOT NULL,
+                fingerprint_sha256 TEXT NOT NULL DEFAULT '',
+                issued_at TEXT NOT NULL,
+                expires_at TEXT,
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1)),
+                revoked_at TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_node_creds_node ON node_credentials_metadata(node_id, revoked)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (4, "Add Gate 2 distributed device identity, capability, and credential metadata tables", now_iso),
         )
 
     @staticmethod

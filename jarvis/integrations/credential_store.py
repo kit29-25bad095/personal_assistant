@@ -9,7 +9,9 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional, Tuple
 
 from jarvis.integrations.exceptions import CredentialStoreError, CredentialStoreUnavailableError
 
@@ -28,6 +30,10 @@ SENSITIVE_KEY_WORDS = (
     "credential",
     "private_key",
     "code_verifier",
+    "passphrase",
+    "client_key",
+    "signing_key",
+    "hmac_key",
 )
 
 HEADER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-_\.=]+", re.IGNORECASE)
@@ -305,3 +311,182 @@ class CredentialManager:
                 self.delete_credential(integration_id, key)
             except CredentialStoreError:
                 pass
+
+
+_CRED_SCOPE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def validate_credential_scope(value: str, field_name: str) -> str:
+    """Validate hub/node credential scope segments so targets remain unambiguous and bounded."""
+    clean = (value or "").strip()
+    if not clean or ".." in clean or not _CRED_SCOPE_RE.fullmatch(clean):
+        raise CredentialStoreError(
+            f"Invalid {field_name} for distributed credential target: must match [A-Za-z0-9._-]{{1,64}}."
+        )
+    return clean
+
+
+@dataclass(frozen=True)
+class DistributedCredentialRef:
+    """Safe, secret-free pointer to a distributed credential stored in an OS backend."""
+
+    hub_id: str
+    node_id: str
+    secret_kind: str
+    target_name: str
+    backend_name: str
+    stored_at: str
+
+    def to_dict(self) -> Dict[str, str]:
+        return {
+            "hub_id": self.hub_id,
+            "node_id": self.node_id,
+            "secret_kind": self.secret_kind,
+            "target_name": self.target_name,
+            "backend_name": self.backend_name,
+            "stored_at": self.stored_at,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"DistributedCredentialRef(hub_id={self.hub_id!r}, node_id={self.node_id!r}, "
+            f"secret_kind={self.secret_kind!r}, target_name={self.target_name!r}, "
+            f"backend_name={self.backend_name!r})"
+        )
+
+
+class DistributedCredentialStore:
+    """Scoped, fail-closed OS credential manager wrapper for distributed node secrets (Gate 2/3 contract).
+
+    Secrets and private key material stay inside the OS-backed CredentialBackend
+    (Windows Credential Manager by default) and NEVER fall back to plaintext files or SQLite.
+    """
+
+    TARGET_PREFIX = "JARVIS_DISTRIBUTED"
+    MAX_SECRET_CHARS = 65536
+    SUPPORTED_SECRET_KINDS: Tuple[str, ...] = (
+        "device_private_key",
+        "mtls_client_key",
+        "hub_ca_key",
+        "session_hmac_key",
+        "pairing_secret",
+        "node_auth_token",
+    )
+
+    def __init__(self, backend: Optional[CredentialBackend] = None) -> None:
+        self.backend: CredentialBackend = backend or WindowsCredentialManagerBackend()
+
+    @property
+    def backend_name(self) -> str:
+        return self.backend.backend_name
+
+    @property
+    def is_secure_store_available(self) -> bool:
+        try:
+            return bool(self.backend.is_available())
+        except Exception:
+            return False
+
+    def require_available(self) -> None:
+        """Fail closed whenever no secure OS-backed credential backend is active."""
+        if not self.is_secure_store_available:
+            raise CredentialStoreUnavailableError(
+                f"Distributed secure credential backend '{self.backend.backend_name}' is unavailable; "
+                "plaintext fallback is disabled."
+            )
+
+    @classmethod
+    def build_target(cls, hub_id: str, node_id: str, secret_kind: str) -> str:
+        safe_hub = validate_credential_scope(hub_id, "hub_id")
+        safe_node = validate_credential_scope(node_id, "node_id")
+        clean_kind = (secret_kind or "").strip()
+        if clean_kind not in cls.SUPPORTED_SECRET_KINDS:
+            raise CredentialStoreError(
+                f"Unsupported distributed secret_kind '{clean_kind}'."
+            )
+        return f"{cls.TARGET_PREFIX}:{safe_hub}:{safe_node}:{clean_kind}"
+
+    def store_node_secret(
+        self,
+        hub_id: str,
+        node_id: str,
+        secret_kind: str,
+        secret_value: str,
+    ) -> DistributedCredentialRef:
+        self.require_available()
+        target = self.build_target(hub_id, node_id, secret_kind)
+        if not isinstance(secret_value, str) or not secret_value.strip():
+            raise CredentialStoreError("Distributed secret value cannot be empty.")
+        if len(secret_value) > self.MAX_SECRET_CHARS:
+            raise CredentialStoreError(
+                f"Distributed secret exceeds maximum allowed length ({self.MAX_SECRET_CHARS} chars)."
+            )
+        try:
+            self.backend.write_secret(target, secret_value)
+        except CredentialStoreError:
+            raise
+        except Exception as exc:
+            raise CredentialStoreError(
+                f"Failed writing distributed secret '{secret_kind}' for node '{node_id}'."
+            ) from exc
+        logger.info(
+            f"Stored distributed credential kind='{secret_kind}' node='{node_id}' "
+            f"via backend='{self.backend.backend_name}'."
+        )
+        return DistributedCredentialRef(
+            hub_id=hub_id.strip(),
+            node_id=node_id.strip(),
+            secret_kind=secret_kind.strip(),
+            target_name=target,
+            backend_name=self.backend.backend_name,
+            stored_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def get_node_secret(self, hub_id: str, node_id: str, secret_kind: str) -> Optional[str]:
+        self.require_available()
+        target = self.build_target(hub_id, node_id, secret_kind)
+        try:
+            return self.backend.read_secret(target)
+        except CredentialStoreError:
+            raise
+        except Exception as exc:
+            raise CredentialStoreError(
+                f"Failed reading distributed secret '{secret_kind}' for node '{node_id}'."
+            ) from exc
+
+    def has_node_secret(self, hub_id: str, node_id: str, secret_kind: str) -> bool:
+        return self.get_node_secret(hub_id, node_id, secret_kind) is not None
+
+    def update_node_secret(
+        self,
+        hub_id: str,
+        node_id: str,
+        secret_kind: str,
+        new_secret_value: str,
+    ) -> DistributedCredentialRef:
+        ref = self.store_node_secret(hub_id, node_id, secret_kind, new_secret_value)
+        logger.info(f"Updated distributed credential kind='{secret_kind}' node='{node_id}'.")
+        return ref
+
+    def delete_node_secret(self, hub_id: str, node_id: str, secret_kind: str) -> bool:
+        self.require_available()
+        target = self.build_target(hub_id, node_id, secret_kind)
+        try:
+            deleted = self.backend.delete_secret(target)
+        except CredentialStoreError:
+            raise
+        except Exception as exc:
+            raise CredentialStoreError(
+                f"Failed deleting distributed secret '{secret_kind}' for node '{node_id}'."
+            ) from exc
+        if deleted:
+            logger.info(f"Deleted distributed credential kind='{secret_kind}' node='{node_id}'.")
+        return deleted
+
+    def clear_all_node_secrets(self, hub_id: str, node_id: str) -> int:
+        self.require_available()
+        removed = 0
+        for kind in self.SUPPORTED_SECRET_KINDS:
+            if self.delete_node_secret(hub_id, node_id, kind):
+                removed += 1
+        return removed

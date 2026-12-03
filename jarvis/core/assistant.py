@@ -221,6 +221,14 @@ class JarvisAssistant:
         self.tool_registry.attach_authorization_service(self.authorization_service)
         self.computer.safety_policy.authorization_service = self.authorization_service
 
+        # Distributed Identity & Device Registry Foundation (Phase T15 Gate 2; offline-safe, 0 sockets)
+        from jarvis.distributed.registry import DeviceRegistry
+        self.device_registry = DeviceRegistry(
+            db=self.db,
+            audit_repo=self.authorization_service.repository,
+            authorization_service=self.authorization_service,
+        )
+
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
             db=self.db,
