@@ -6,10 +6,11 @@ external AI model weights (`models/`). Persistent runtime files resolve into `%L
 """
 
 from pathlib import Path
-import sys
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 block_cipher = None
+JARVIS_HIDDEN = collect_submodules("jarvis")
 
 a = Analysis(
     [str(ROOT / "main.py")],
@@ -20,16 +21,19 @@ a = Analysis(
         (str(ROOT / "README.md"), "."),
         (str(ROOT / "LICENSE"), "."),
     ],
-    hiddenimports=[
+    hiddenimports=JARVIS_HIDDEN
+    + [
         "PySide6.QtCore",
         "PySide6.QtGui",
         "PySide6.QtWidgets",
         "pyttsx3.drivers",
         "pyttsx3.drivers.sapi5",
-        "jarvis.core.lifecycle",
-        "jarvis.paths",
-        "jarvis.core.paths",
-        "jarvis.core.windows_startup",
+        "sqlite3",
+        "yaml",
+        "win32api",
+        "win32con",
+        "win32gui",
+        "comtypes",
     ],
     hookspath=[],
     hooksconfig={},

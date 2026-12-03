@@ -40,14 +40,16 @@ try {
         throw "Expected packaged directory not created: $DistDir"
     }
 
+    $Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     $SumsFile = Join-Path $DistDir "SHA256SUMS.txt"
-    Get-ChildItem -Path $DistDir -File -Recurse | Sort-Object FullName | ForEach-Object {
+    $HashLines = @(Get-ChildItem -Path $DistDir -File -Recurse | Sort-Object FullName | ForEach-Object {
         $Hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash
         $Rel = $_.FullName.Substring($DistDir.Length + 1)
         "$Hash  $Rel"
-    } | Set-Content -Path $SumsFile -Encoding UTF8
+    })
+    [System.IO.File]::WriteAllLines($SumsFile, $HashLines, $Utf8NoBom)
 
-    $VersionInfo | Set-Content -Path (Join-Path $DistDir "release_manifest.json") -Encoding UTF8
+    [System.IO.File]::WriteAllText((Join-Path $DistDir "release_manifest.json"), $VersionInfo, $Utf8NoBom)
     Write-Host "[T14 Release Build] Unsigned bundle created cleanly at $DistDir"
 }
 finally {
