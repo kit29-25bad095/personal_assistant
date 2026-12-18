@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -206,6 +206,9 @@ class DatabaseManager:
         if current < 4:
             self._apply_v4_migration_unlocked(conn, now_iso)
 
+        if current < 5:
+            self._apply_v5_migration_unlocked(conn, now_iso)
+
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
             (self.SCHEMA_VERSION, now_iso),
@@ -288,6 +291,59 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
             (4, "Add Gate 2 distributed device identity, capability, and credential metadata tables", now_iso),
+        )
+
+    def _apply_v5_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v4 -> v5 schema migration atomically for Gate 4 pairing_sessions persistence."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS pairing_sessions (
+                session_id TEXT PRIMARY KEY,
+                hub_id TEXT NOT NULL,
+                candidate_node_id TEXT NOT NULL,
+                candidate_display_name TEXT NOT NULL DEFAULT '',
+                requested_role TEXT NOT NULL DEFAULT 'worker' CHECK(requested_role IN ('worker')),
+                candidate_pubkey_b64 TEXT NOT NULL DEFAULT '',
+                candidate_pubkey_fingerprint TEXT NOT NULL DEFAULT '',
+                requested_capabilities_json TEXT NOT NULL DEFAULT '[]',
+                bootstrap_code_hash TEXT NOT NULL,
+                bootstrap_salt TEXT NOT NULL,
+                sas_verification_code TEXT NOT NULL DEFAULT '',
+                challenge_id TEXT NOT NULL DEFAULT '',
+                challenge_hash TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK(
+                    state IN (
+                        'CREATED',
+                        'CHALLENGE_ISSUED',
+                        'RESPONSE_VERIFIED',
+                        'AWAITING_APPROVAL',
+                        'APPROVED',
+                        'REJECTED',
+                        'EXPIRED',
+                        'CANCELLED',
+                        'FAILED'
+                    )
+                ),
+                attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+                max_attempts INTEGER NOT NULL DEFAULT 5 CHECK(max_attempts >= 1),
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                approval_ref TEXT NOT NULL DEFAULT '',
+                approved_by TEXT NOT NULL DEFAULT '',
+                approved_at TEXT,
+                termination_reason TEXT NOT NULL DEFAULT '',
+                terminated_by TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_pairing_state_exp ON pairing_sessions(state, expires_at)",
+            "CREATE INDEX IF NOT EXISTS idx_pairing_candidate ON pairing_sessions(candidate_node_id, state)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (5, "Add Gate 4 pairing_sessions table with strict state and attempt bounds", now_iso),
         )
 
     @staticmethod

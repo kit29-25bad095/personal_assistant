@@ -34,6 +34,8 @@ class SecurityCenterDialog(QDialog):
         execution_manager: Optional[Any] = None,
         integration_service: Optional[Any] = None,
         diagnostics_provider: Optional[Callable[[], Dict[str, Any]]] = None,
+        device_registry: Optional[Any] = None,
+        pairing_service: Optional[Any] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -41,6 +43,8 @@ class SecurityCenterDialog(QDialog):
         self.execution_manager = execution_manager
         self.integration_service = integration_service
         self.diagnostics_provider = diagnostics_provider
+        self.device_registry = device_registry
+        self.pairing_service = pairing_service
         self.setWindowTitle("JARVIS // UNIFIED SECURITY CENTER")
         self.resize(1040, 680)
         self._apply_theme()
@@ -221,6 +225,51 @@ class SecurityCenterDialog(QDialog):
             diag_layout.addLayout(diag_btn_row)
             self.tabs.addTab(tab_diag, "System Diagnostics")
 
+        # Tab 5: Distributed Device Pairing & Trust (Phase T15 Gate 4)
+        if self.device_registry is not None or self.pairing_service is not None:
+            tab_pair = QWidget()
+            pair_layout = QVBoxLayout(tab_pair)
+            pair_top = QHBoxLayout()
+            pair_top.addWidget(QLabel("Pending Device Pairing Requests (Awaiting Explicit Hub Approval):"))
+            pair_top.addStretch()
+            btn_pair_appr = QPushButton("APPROVE DEVICE")
+            btn_pair_appr.clicked.connect(self._approve_selected_pairing)
+            btn_pair_rej = QPushButton("REJECT")
+            btn_pair_rej.setObjectName("dangerBtn")
+            btn_pair_rej.clicked.connect(self._reject_selected_pairing)
+            btn_pair_can = QPushButton("CANCEL")
+            btn_pair_can.clicked.connect(self._cancel_selected_pairing)
+            pair_top.addWidget(btn_pair_appr)
+            pair_top.addWidget(btn_pair_rej)
+            pair_top.addWidget(btn_pair_can)
+            pair_layout.addLayout(pair_top)
+
+            self.pairing_table = QTableWidget(0, 8)
+            self.pairing_table.setHorizontalHeaderLabels(
+                ["Session ID", "Device Name", "Candidate ID", "Fingerprint", "SAS Code", "Role & Caps", "Expires", "State"]
+            )
+            self.pairing_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            self.pairing_table.setSelectionBehavior(QTableWidget.SelectRows)
+            pair_layout.addWidget(self.pairing_table)
+
+            dev_top = QHBoxLayout()
+            dev_top.addWidget(QLabel("Registered Distributed Nodes:"))
+            dev_top.addStretch()
+            btn_dev_rev = QPushButton("REVOKE NODE")
+            btn_dev_rev.setObjectName("dangerBtn")
+            btn_dev_rev.clicked.connect(self._revoke_selected_node)
+            dev_top.addWidget(btn_dev_rev)
+            pair_layout.addLayout(dev_top)
+
+            self.nodes_table = QTableWidget(0, 5)
+            self.nodes_table.setHorizontalHeaderLabels(
+                ["Node ID", "Name", "Role", "Trust State", "Connection"]
+            )
+            self.nodes_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            self.nodes_table.setSelectionBehavior(QTableWidget.SelectRows)
+            pair_layout.addWidget(self.nodes_table)
+            self.tabs.addTab(tab_pair, "Device Pairing & Trust")
+
         layout.addWidget(self.tabs)
 
     def _load_data(self) -> None:
@@ -275,6 +324,100 @@ class SecurityCenterDialog(QDialog):
 
         self._load_audits()
         self._load_diagnostics()
+        self._load_pairing_and_devices()
+
+    def _load_pairing_and_devices(self) -> None:
+        if hasattr(self, "pairing_table") and self.pairing_service is not None:
+            pending = self.pairing_service.list_awaiting_approval()
+            self.pairing_table.setRowCount(len(pending))
+            for row, s in enumerate(pending):
+                info = s.to_inspection_dict()
+                caps_txt = f"{info['requested_role']}: {', '.join(info['requested_capabilities']) or 'none'}"
+                self.pairing_table.setItem(row, 0, QTableWidgetItem(info["session_id"]))
+                self.pairing_table.setItem(row, 1, QTableWidgetItem(info["candidate_display_name"]))
+                self.pairing_table.setItem(row, 2, QTableWidgetItem(info["candidate_node_id"]))
+                self.pairing_table.setItem(row, 3, QTableWidgetItem(info["candidate_pubkey_fingerprint"][:16] + "..."))
+                self.pairing_table.setItem(row, 4, QTableWidgetItem(info["sas_verification_code"]))
+                self.pairing_table.setItem(row, 5, QTableWidgetItem(caps_txt))
+                self.pairing_table.setItem(row, 6, QTableWidgetItem(info["expires_at"]))
+                self.pairing_table.setItem(row, 7, QTableWidgetItem(info["state"]))
+        if hasattr(self, "nodes_table") and self.device_registry is not None:
+            nodes = self.device_registry.list_devices(include_revoked=True)
+            self.nodes_table.setRowCount(len(nodes))
+            for row, d in enumerate(nodes):
+                self.nodes_table.setItem(row, 0, QTableWidgetItem(d.node_id))
+                self.nodes_table.setItem(row, 1, QTableWidgetItem(d.metadata.display_name))
+                self.nodes_table.setItem(row, 2, QTableWidgetItem(d.role.value))
+                self.nodes_table.setItem(row, 3, QTableWidgetItem(d.trust_state.value))
+                self.nodes_table.setItem(row, 4, QTableWidgetItem(d.connection_state.value))
+
+    def _approve_selected_pairing(self) -> None:
+        if not hasattr(self, "pairing_table") or self.pairing_service is None:
+            return
+        row = self.pairing_table.currentRow()
+        if row < 0:
+            return
+        sid = self.pairing_table.item(row, 0).text().strip()
+        dev_name = self.pairing_table.item(row, 1).text().strip()
+        cand_id = self.pairing_table.item(row, 2).text().strip()
+        fp = self.pairing_table.item(row, 3).text().strip()
+        sas = self.pairing_table.item(row, 4).text().strip()
+        caps = self.pairing_table.item(row, 5).text().strip()
+        confirm_msg = (
+            f"Approve pairing for device '{dev_name}'?\n\n"
+            f"Node ID: {cand_id}\nFingerprint: {fp}\nSAS Code: {sas}\n"
+            f"Role & Capabilities: {caps}\n\n"
+            "Verify SAS matches the candidate device before granting TRUSTED certificate."
+        )
+        if QMessageBox.question(self, "Approve Device Pairing", confirm_msg, QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            self.pairing_service.approve_pairing(sid, actor="hub_user", workflow_confirmed=True)
+            QMessageBox.information(self, "Device Approved", f"Device '{dev_name}' is now TRUSTED.")
+        except Exception as exc:
+            QMessageBox.critical(self, "Pairing Approval Blocked", str(exc))
+        self._load_data()
+
+    def _reject_selected_pairing(self) -> None:
+        if not hasattr(self, "pairing_table") or self.pairing_service is None:
+            return
+        row = self.pairing_table.currentRow()
+        if row < 0:
+            return
+        sid = self.pairing_table.item(row, 0).text().strip()
+        try:
+            self.pairing_service.reject_pairing(sid, actor="hub_user", reason="Rejected in Security Center UI")
+        except Exception as exc:
+            QMessageBox.critical(self, "Pairing Reject Error", str(exc))
+        self._load_data()
+
+    def _cancel_selected_pairing(self) -> None:
+        if not hasattr(self, "pairing_table") or self.pairing_service is None:
+            return
+        row = self.pairing_table.currentRow()
+        if row < 0:
+            return
+        sid = self.pairing_table.item(row, 0).text().strip()
+        try:
+            self.pairing_service.cancel_pairing(sid, actor="hub_user", reason="Cancelled in Security Center UI")
+        except Exception as exc:
+            QMessageBox.critical(self, "Pairing Cancel Error", str(exc))
+        self._load_data()
+
+    def _revoke_selected_node(self) -> None:
+        if not hasattr(self, "nodes_table") or self.device_registry is None:
+            return
+        row = self.nodes_table.currentRow()
+        if row < 0:
+            return
+        nid = self.nodes_table.item(row, 0).text().strip()
+        try:
+            self.device_registry.revoke_device(nid, actor="hub_user", reason="Revoked via Security Center")
+            if self.pairing_service is not None:
+                self.pairing_service.invalidate_for_revoked_node(nid)
+        except Exception as exc:
+            QMessageBox.critical(self, "Revoke Error", str(exc))
+        self._load_data()
 
     def _load_diagnostics(self) -> None:
         if not hasattr(self, "diag_text"):

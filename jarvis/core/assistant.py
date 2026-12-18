@@ -229,6 +229,8 @@ class JarvisAssistant:
             authorization_service=self.authorization_service,
         )
         self.distributed_transport_server = None
+        self.pairing_service = None
+        self.discovery_service = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
@@ -350,6 +352,16 @@ class JarvisAssistant:
             self._lifecycle.transition(LifecycleState.STOPPING)
 
             try:
+                if hasattr(self, "discovery_service") and self.discovery_service is not None:
+                    try:
+                        self.discovery_service.stop(timeout=2.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping discovery service: {e}")
+                if hasattr(self, "pairing_service") and self.pairing_service is not None:
+                    try:
+                        self.pairing_service.stop()
+                    except Exception as e:
+                        logger.debug(f"Error stopping pairing service: {e}")
                 if hasattr(self, "distributed_transport_server") and self.distributed_transport_server is not None:
                     try:
                         self.distributed_transport_server.stop(timeout=2.0)

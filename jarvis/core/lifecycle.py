@@ -355,6 +355,15 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
         "running": False,
         "active_sessions": 0,
     }
+    pairing_svc = getattr(assistant, "pairing_service", None)
+    pending_pairing_count = 0
+    if pairing_svc is not None:
+        try:
+            pending_pairing_count = len(pairing_svc.list_awaiting_approval())
+        except Exception:
+            pass
+    disc_svc = getattr(assistant, "discovery_service", None)
+    disc_running = bool(disc_svc is not None and getattr(disc_svc, "is_running", False))
 
     return {
         "lifecycle_state": state,
@@ -420,6 +429,8 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "transport_enabled": bool(dts_diag.get("enabled", False)),
                 "transport_running": bool(dts_diag.get("running", False)),
                 "active_sessions": int(dts_diag.get("active_sessions", 0)),
+                "pending_pairing_approvals": pending_pairing_count,
+                "discovery_running": disc_running,
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],

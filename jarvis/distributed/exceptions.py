@@ -93,3 +93,31 @@ class TransportDisconnectedError(TransportError):
 
 class TransportQueueFullError(TransportError):
     """Raised when bounded send/receive queues reach configured backpressure limits."""
+
+
+class PairingError(DistributedError):
+    """Base error for device pairing workflow, validation, and bootstrap authentication."""
+
+
+class PairingSessionNotFoundError(PairingError):
+    """Raised when referencing a missing or unknown pairing session."""
+
+
+class PairingStateTransitionError(PairingError):
+    """Raised when an invalid pairing session state transition is attempted."""
+
+
+class PairingChallengeError(PairingError):
+    """Raised on invalid, tampered, expired, or replayed pairing challenge-responses."""
+
+
+class PairingRateLimitError(PairingError):
+    """Raised when pairing attempts or concurrent active pairing sessions exceed limits."""
+
+
+class PairingApprovalDeniedError(PairingError):
+    """Raised when Hub approval fails policy, EmergencyStop, revocation, or authorization checks."""
+
+
+class DiscoveryError(DistributedError):
+    """Raised on invalid discovery configuration, unauthorized bind, or rate-limited scan."""

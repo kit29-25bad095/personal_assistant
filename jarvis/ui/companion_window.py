@@ -371,6 +371,8 @@ class JarvisCompanionWindow(QWidget):
             execution_manager=self.assistant.execution_manager,
             integration_service=self.assistant.integration_service,
             diagnostics_provider=self.assistant.get_system_diagnostics,
+            device_registry=getattr(self.assistant, "device_registry", None),
+            pairing_service=getattr(self.assistant, "pairing_service", None),
             parent=self,
         )
         dlg.exec()

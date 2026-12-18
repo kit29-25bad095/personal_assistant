@@ -542,11 +542,11 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
             self._seed_v3_database(db_path)
 
             mgr = DatabaseManager(db_path)
-            self.assertEqual(mgr.get_schema_version(), 4)
-            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 4)
+            self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
+            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 5)
 
             # Automatic pre-migration backup created cleanly
-            bak = Path(tmp) / "backups" / "pre_migrate_v3_to_v4.db"
+            bak = Path(tmp) / "backups" / f"pre_migrate_v3_to_v{DatabaseManager.SCHEMA_VERSION}.db"
             self.assertTrue(bak.is_file())
 
             # Preserve all v3 data cleanly & enforce foreign_keys=ON + idempotency
@@ -565,11 +565,11 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
                     r["name"]
                     for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 }
+                # Verify v4 + v5 tables exist while unrelated Gate 6-8 tables do not
                 self.assertIn("distributed_nodes", tables)
                 self.assertIn("node_capabilities", tables)
                 self.assertIn("node_credentials_metadata", tables)
-                # Ensure no speculative Gate 4-8 empty tables created prematurely
-                self.assertNotIn("pairing_sessions", tables)
+                self.assertIn("pairing_sessions", tables)
                 self.assertNotIn("remote_assignments", tables)
             finally:
                 conn.close()
@@ -580,7 +580,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
     def test_18_fresh_v4_database_initialization(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = DatabaseManager(Path(tmp) / "fresh.db")
-            self.assertEqual(db.get_schema_version(), 4)
+            self.assertEqual(db.get_schema_version(), 5)
             conn = db.get_connection()
             try:
                 self.assertEqual(conn.execute("PRAGMA foreign_keys;").fetchone()[0], 1)
@@ -647,7 +647,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
             )
             assistant = JarvisAssistant(cfg)
             try:
-                self.assertEqual(assistant.db.get_schema_version(), 4)
+                self.assertEqual(assistant.db.get_schema_version(), 5)
                 self.assertEqual(assistant.device_registry.list_devices(), [])
                 res = assistant.process("what time is it")
                 self.assertTrue(bool(res.text))
