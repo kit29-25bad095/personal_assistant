@@ -338,6 +338,24 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
         except Exception as exc:
             degraded_reasons.append(f"security_overview_error: {exc}")
 
+    # Distributed Transport / Registry (T15 Gates 2-3)
+    reg = getattr(assistant, "device_registry", None)
+    reg_total = 0
+    reg_trusted = 0
+    if reg is not None:
+        try:
+            devs = reg.list_devices(include_revoked=True)
+            reg_total = len(devs)
+            reg_trusted = sum(1 for d in devs if getattr(d, "is_trusted", False))
+        except Exception:
+            pass
+    dts = getattr(assistant, "distributed_transport_server", None)
+    dts_diag = dts.diagnostics() if dts is not None else {
+        "enabled": bool(getattr(getattr(assistant, "config", None), "distributed_transport_enabled", False)),
+        "running": False,
+        "active_sessions": 0,
+    }
+
     return {
         "lifecycle_state": state,
         "started_at": started.isoformat(),
@@ -395,6 +413,13 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "pending_approvals": int(sec_overview.get("pending_approvals_count", 0)),
                 "active_grants": int(sec_overview.get("active_grants_count", 0)),
                 "recent_denials": int(sec_overview.get("recent_denials_count", 0)),
+            },
+            "distributed": {
+                "registered_devices": reg_total,
+                "trusted_devices": reg_trusted,
+                "transport_enabled": bool(dts_diag.get("enabled", False)),
+                "transport_running": bool(dts_diag.get("running", False)),
+                "active_sessions": int(dts_diag.get("active_sessions", 0)),
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],

@@ -34,6 +34,8 @@ a = Analysis(
         "win32con",
         "win32gui",
         "comtypes",
+        "cryptography",
+        "OpenSSL",
     ],
     hookspath=[],
     hooksconfig={},

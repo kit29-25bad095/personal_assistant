@@ -228,6 +228,7 @@ class JarvisAssistant:
             audit_repo=self.authorization_service.repository,
             authorization_service=self.authorization_service,
         )
+        self.distributed_transport_server = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
@@ -349,6 +350,11 @@ class JarvisAssistant:
             self._lifecycle.transition(LifecycleState.STOPPING)
 
             try:
+                if hasattr(self, "distributed_transport_server") and self.distributed_transport_server is not None:
+                    try:
+                        self.distributed_transport_server.stop(timeout=2.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping distributed transport server: {e}")
                 if hasattr(self, "integration_service") and self.integration_service is not None:
                     try:
                         self.integration_service.stop(timeout=3.0)

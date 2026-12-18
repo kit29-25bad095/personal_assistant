@@ -33,3 +33,63 @@ class InvalidCapabilityError(DistributedError):
 
 class RegistryCapacityExceededError(DistributedError):
     """Raised when device registration exceeds the configured max_registered_devices ceiling."""
+
+
+class CertificateAuthorityError(DistributedError):
+    """Raised when Hub CA initialization, loading, or signing fails."""
+
+
+class CertificateValidationError(DistributedError):
+    """Raised when an X.509 certificate fails chain, EKU, fingerprint, or identity verification."""
+
+
+class CertificateExpiredError(CertificateValidationError):
+    """Raised when a device or CA certificate is not yet valid or has expired."""
+
+
+class CertificateRevokedError(CertificateValidationError):
+    """Raised when a device or certificate has been revoked."""
+
+
+class PrivateKeyStorageError(DistributedError):
+    """Raised when private key persistence or loading violates fail-closed security policy."""
+
+
+class ProtocolError(DistributedError):
+    """Base error for JARVIS-DIST/1.0 wire framing and envelope validation failures."""
+
+
+class FramingError(ProtocolError):
+    """Raised on malformed, truncated, or corrupted wire frames."""
+
+
+class OversizedFrameError(FramingError):
+    """Raised when a frame length header or payload exceeds MAX_FRAME_BYTES."""
+
+
+class ProtocolVersionError(ProtocolError):
+    """Raised on unsupported JARVIS-DIST protocol major/minor versions."""
+
+
+class ReplayDetectedError(ProtocolError):
+    """Raised on duplicate nonce, duplicate message_id, or non-monotonic sequence numbers."""
+
+
+class TransportError(DistributedError):
+    """Base error for mutual TLS 1.3 transport failures."""
+
+
+class TransportConfigurationError(TransportError):
+    """Raised on invalid listener bindings or insecure TLS policy settings."""
+
+
+class TransportTimeoutError(TransportError):
+    """Raised when connection, handshake, read, or write exceeds configured deadlines."""
+
+
+class TransportDisconnectedError(TransportError):
+    """Raised when a peer disconnects or closes cleanly before message completion."""
+
+
+class TransportQueueFullError(TransportError):
+    """Raised when bounded send/receive queues reach configured backpressure limits."""

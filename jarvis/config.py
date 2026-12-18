@@ -237,6 +237,21 @@ class JarvisConfig:
         default_factory=lambda: os.getenv("JARVIS_ALLOW_UNSAFE_NO_CONFIRMATION", "false").lower()
         in ("1", "true", "yes", "on")
     )
+    # Distributed Transport Settings (Phase T15 Gate 3 — disabled & loopback-only by default)
+    distributed_transport_enabled: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_ENABLED", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
+    distributed_listen_host: str = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_HOST", "127.0.0.1").strip()
+    )
+    distributed_listen_port: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_PORT", "0"))
+    )
+    distributed_allow_lan: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_ALLOW_LAN", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
     app_paths: AppPaths = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -312,6 +327,17 @@ class JarvisConfig:
         if self.llm_provider == "groq" and not self.groq_api_key:
             errors.append("llm_provider='groq' selected without GROQ_API_KEY configured.")
 
+        if self.distributed_listen_port < 0 or self.distributed_listen_port > 65535:
+            errors.append("distributed_listen_port must be within 0..65535.")
+        if self.distributed_transport_enabled:
+            h = (self.distributed_listen_host or "").strip()
+            if h in ("0.0.0.0", "::", ""):
+                errors.append("distributed_listen_host cannot bind wildcard or empty address.")
+            elif h not in ("127.0.0.1", "localhost", "::1") and not self.distributed_allow_lan:
+                errors.append(
+                    "Non-loopback distributed_listen_host requires explicit distributed_allow_lan=True."
+                )
+
         if strict and errors:
             raise ConfigValidationError("; ".join(errors))
         return errors
@@ -341,6 +367,8 @@ class JarvisConfig:
             "data_dir": str(self.app_paths.base_dir),
             "logs_dir": str(self.app_paths.logs_dir),
             "backups_dir": str(self.app_paths.backups_dir),
+            "distributed_transport_enabled": self.distributed_transport_enabled,
+            "distributed_listen_host": self.distributed_listen_host,
         }
 
     @property
