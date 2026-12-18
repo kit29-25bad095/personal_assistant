@@ -535,7 +535,14 @@ class DeviceRegistry:
                         and self.authorization_service is not None
                     ):
                         est = getattr(self.authorization_service.engine, "emergency_stop", None)
-                        if est is not None and bool(getattr(est, "is_triggered", False)):
+                        est_active = False
+                        if est is not None:
+                            for attr in ("is_stopped", "is_triggered"):
+                                fn = getattr(est, attr, None)
+                                if fn is not None:
+                                    est_active = bool(fn()) if callable(fn) else bool(fn)
+                                    break
+                        if est_active:
                             raise UnauthorizedTrustTransitionError(
                                 "Cannot grant TRUSTED state while EmergencyStop is active."
                             )

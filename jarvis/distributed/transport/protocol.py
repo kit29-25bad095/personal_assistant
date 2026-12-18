@@ -94,6 +94,15 @@ class MessageType(str, Enum):
     ERROR_NOTICE = "ERROR_NOTICE"
     REVOCATION_NOTICE = "REVOCATION_NOTICE"
     CLOSE_NOTIFY = "CLOSE_NOTIFY"
+    # Phase T15 Gate 5: Distributed Authorization, Leases & EmergencyStop Propagation
+    AUTH_REQUEST = "AUTH_REQUEST"
+    AUTH_DECISION = "AUTH_DECISION"
+    TOKEN_DELIVERY = "TOKEN_DELIVERY"
+    TOKEN_STATUS = "TOKEN_STATUS"
+    EMERGENCY_STOP = "EMERGENCY_STOP"
+    EMERGENCY_STOP_ACK = "EMERGENCY_STOP_ACK"
+    WORKER_LEASE_ISSUE = "WORKER_LEASE_ISSUE"
+    WORKER_LEASE_SYNC = "WORKER_LEASE_SYNC"
 
 
 def parse_utc_iso(ts_str: str) -> datetime:

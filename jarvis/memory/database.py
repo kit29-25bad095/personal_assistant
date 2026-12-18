@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -209,6 +209,9 @@ class DatabaseManager:
         if current < 5:
             self._apply_v5_migration_unlocked(conn, now_iso)
 
+        if current < 6:
+            self._apply_v6_migration_unlocked(conn, now_iso)
+
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
             (self.SCHEMA_VERSION, now_iso),
@@ -344,6 +347,90 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
             (5, "Add Gate 4 pairing_sessions table with strict state and attempt bounds", now_iso),
+        )
+
+    def _apply_v6_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v5 -> v6 schema migration atomically for Gate 5 authorization, leases, EmergencyStop & audit."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS distributed_emergency_stop_state (
+                hub_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL DEFAULT 1 CHECK(generation >= 1),
+                state TEXT NOT NULL CHECK(state IN ('CLEAR', 'STOPPED')),
+                reason TEXT NOT NULL DEFAULT '',
+                activated_by TEXT NOT NULL DEFAULT '',
+                activated_at TEXT,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS distributed_auth_tokens (
+                token_id TEXT PRIMARY KEY,
+                t11_approval_ref TEXT NOT NULL DEFAULT '',
+                hub_id TEXT NOT NULL,
+                worker_node_id TEXT NOT NULL,
+                worker_cert_fingerprint TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                operation_type TEXT NOT NULL,
+                approved_capability TEXT NOT NULL,
+                resource_scope TEXT NOT NULL,
+                args_digest TEXT NOT NULL,
+                risk_level TEXT NOT NULL CHECK(
+                    risk_level IN ('READ_ONLY', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')
+                ),
+                issuing_authority TEXT NOT NULL,
+                emergency_stop_generation INTEGER NOT NULL CHECK(emergency_stop_generation >= 1),
+                signature_digest_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                max_uses INTEGER NOT NULL DEFAULT 1 CHECK(max_uses >= 1),
+                use_count INTEGER NOT NULL DEFAULT 0 CHECK(use_count >= 0),
+                status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'CONSUMED', 'REVOKED', 'EXPIRED')),
+                revoked_reason TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_tokens_worker_status ON distributed_auth_tokens(worker_node_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_dist_tokens_op ON distributed_auth_tokens(operation_id)",
+            """
+            CREATE TABLE IF NOT EXISTS worker_leases (
+                worker_node_id TEXT PRIMARY KEY REFERENCES distributed_nodes(node_id) ON DELETE CASCADE,
+                hub_id TEXT NOT NULL,
+                lease_id TEXT NOT NULL UNIQUE,
+                lease_version INTEGER NOT NULL DEFAULT 1 CHECK(lease_version >= 1),
+                emergency_stop_generation INTEGER NOT NULL DEFAULT 1 CHECK(emergency_stop_generation >= 1),
+                emergency_stop_state TEXT NOT NULL CHECK(emergency_stop_state IN ('CLEAR', 'STOPPED')),
+                issued_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                last_ack_at TEXT,
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1))
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS distributed_audit_chain (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                timestamp_utc TEXT NOT NULL,
+                hub_id TEXT NOT NULL,
+                node_id TEXT NOT NULL DEFAULT '',
+                operation_id TEXT NOT NULL DEFAULT '',
+                event_type TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                reason_code TEXT NOT NULL DEFAULT '',
+                details TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_audit_node_seq ON distributed_audit_chain(node_id, seq DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_dist_audit_type_seq ON distributed_audit_chain(event_type, seq DESC)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (6, "Add Gate 5 distributed authorization, lease, EmergencyStop & audit tables", now_iso),
         )
 
     @staticmethod

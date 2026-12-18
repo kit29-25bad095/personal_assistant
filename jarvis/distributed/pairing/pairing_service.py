@@ -422,7 +422,13 @@ class PairingService:
         self._stopped = False
 
     def _is_emergency_stopped(self) -> bool:
-        return bool(self.emergency_stop is not None and getattr(self.emergency_stop, "is_triggered", False))
+        if self.emergency_stop is None:
+            return False
+        for attr in ("is_stopped", "is_triggered"):
+            val = getattr(self.emergency_stop, attr, None)
+            if val is not None:
+                return bool(val()) if callable(val) else bool(val)
+        return False
 
     def _audit(
         self,

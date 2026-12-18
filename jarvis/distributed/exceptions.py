@@ -121,3 +121,19 @@ class PairingApprovalDeniedError(PairingError):
 
 class DiscoveryError(DistributedError):
     """Raised on invalid discovery configuration, unauthorized bind, or rate-limited scan."""
+
+
+class DistributedAuthorizationError(DistributedError):
+    """Raised when Hub or Worker distributed authorization fails closed."""
+
+
+class ApprovalTokenSecurityError(DistributedAuthorizationError):
+    """Raised on invalid, unbound, expired, consumed, revoked, or tampered approval tokens."""
+
+
+class WorkerLeaseError(DistributedAuthorizationError):
+    """Raised when a worker lacks a valid, non-expired Hub authorization lease."""
+
+
+class EmergencyStopStateError(DistributedAuthorizationError):
+    """Raised when EmergencyStop blocks an operation or recovery/event state is invalid."""

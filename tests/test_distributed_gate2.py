@@ -543,7 +543,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
 
             mgr = DatabaseManager(db_path)
             self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
-            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 5)
+            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 6)
 
             # Automatic pre-migration backup created cleanly
             bak = Path(tmp) / "backups" / f"pre_migrate_v3_to_v{DatabaseManager.SCHEMA_VERSION}.db"
@@ -580,7 +580,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
     def test_18_fresh_v4_database_initialization(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = DatabaseManager(Path(tmp) / "fresh.db")
-            self.assertEqual(db.get_schema_version(), 5)
+            self.assertEqual(db.get_schema_version(), 6)
             conn = db.get_connection()
             try:
                 self.assertEqual(conn.execute("PRAGMA foreign_keys;").fetchone()[0], 1)
@@ -647,7 +647,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
             )
             assistant = JarvisAssistant(cfg)
             try:
-                self.assertEqual(assistant.db.get_schema_version(), 5)
+                self.assertEqual(assistant.db.get_schema_version(), 6)
                 self.assertEqual(assistant.device_registry.list_devices(), [])
                 res = assistant.process("what time is it")
                 self.assertTrue(bool(res.text))

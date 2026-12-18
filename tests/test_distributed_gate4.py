@@ -490,10 +490,10 @@ class TestIdentityTrustAbuseAndSecurityIntegration(unittest.TestCase):
             finally:
                 c_rb.close()
 
-            # Real v4 -> v5 migration preserves v4 note & creates pre_migrate_v4_to_v5.db
+            # Real v4 -> current schema migration preserves v4 note & creates pre-migration backup
             mgr = DatabaseManager(v4_path)
-            self.assertEqual(mgr.get_schema_version(), 5)
-            self.assertTrue((Path(tmp) / "backups" / "pre_migrate_v4_to_v5.db").is_file())
+            self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
+            self.assertTrue((Path(tmp) / "backups" / f"pre_migrate_v4_to_v{DatabaseManager.SCHEMA_VERSION}.db").is_file())
             c_ok = mgr.get_connection()
             try:
                 self.assertEqual(c_ok.execute("SELECT COUNT(*) FROM notes WHERE title='V4Note'").fetchone()[0], 1)

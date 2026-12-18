@@ -364,6 +364,13 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
             pass
     disc_svc = getattr(assistant, "discovery_service", None)
     disc_running = bool(disc_svc is not None and getattr(disc_svc, "is_running", False))
+    dist_audit = getattr(assistant, "distributed_audit", None)
+    dist_chain_ok = False
+    if dist_audit is not None:
+        try:
+            dist_chain_ok, _ = dist_audit.verify_audit_chain()
+        except Exception:
+            pass
 
     return {
         "lifecycle_state": state,
@@ -431,6 +438,7 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "active_sessions": int(dts_diag.get("active_sessions", 0)),
                 "pending_pairing_approvals": pending_pairing_count,
                 "discovery_running": disc_running,
+                "distributed_audit_chain_intact": dist_chain_ok,
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],

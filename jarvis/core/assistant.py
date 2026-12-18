@@ -231,6 +231,12 @@ class JarvisAssistant:
         self.distributed_transport_server = None
         self.pairing_service = None
         self.discovery_service = None
+        from jarvis.distributed.security.audit_repository import DistributedAuditRepository
+        self.distributed_audit = DistributedAuditRepository(
+            db=self.db,
+            t11_repo=self.authorization_service.repository,
+        )
+        self.distributed_authorization = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
@@ -404,7 +410,10 @@ class JarvisAssistant:
                         logger.debug(f"Error stopping audio worker: {e}")
                 if hasattr(self, "synthesizer") and self.synthesizer is not None:
                     try:
-                        self.synthesizer.stop_speaking()
+                        if hasattr(self.synthesizer, "shutdown"):
+                            self.synthesizer.shutdown(timeout=2.0)
+                        else:
+                            self.synthesizer.stop_speaking()
                     except Exception as e:
                         logger.debug(f"Error stopping speech synthesizer: {e}")
                 if hasattr(self, "voice_state") and self.voice_state is not None:
