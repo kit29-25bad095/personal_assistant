@@ -1060,9 +1060,9 @@ class TestSqliteV6MigrationReliabilityAndLifecycle(unittest.TestCase):
             finally:
                 c_rb.close()
 
-            # #52 Real v5 -> v6 upgrade preserves notes & creates all 4 v6 tables
+            # #52 Real v5 -> current upgrade preserves notes & creates all 4 v6 tables
             mgr = DatabaseManager(db_path)
-            self.assertEqual(mgr.get_schema_version(), 6)
+            self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
             c_ok = mgr.get_connection()
             try:
                 tables = {r[0] for r in c_ok.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -1079,7 +1079,9 @@ class TestSqliteV6MigrationReliabilityAndLifecycle(unittest.TestCase):
             finally:
                 c_ok.close()
 
-            self.assertTrue((Path(tmp) / "backups" / "pre_migrate_v5_to_v6.db").is_file())
+            self.assertTrue(
+                (Path(tmp) / "backups" / f"pre_migrate_v5_to_v{DatabaseManager.SCHEMA_VERSION}.db").is_file()
+            )
 
     def test_54_zero_worker_assistant_startup_and_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1094,7 +1096,7 @@ class TestSqliteV6MigrationReliabilityAndLifecycle(unittest.TestCase):
             )
             assistant = JarvisAssistant(cfg)
             try:
-                self.assertEqual(assistant.db.get_schema_version(), 6)
+                self.assertEqual(assistant.db.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
                 self.assertIsNotNone(assistant.distributed_audit)
                 ok_chain, _ = assistant.distributed_audit.verify_audit_chain()
                 self.assertTrue(ok_chain)

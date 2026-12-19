@@ -252,6 +252,50 @@ class JarvisConfig:
         default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_ALLOW_LAN", "false").lower()
         in ("1", "true", "yes", "on")
     )
+    # Controlled Remote Worker Execution (Phase T15 Gate 6 — disabled by default)
+    remote_execution_enabled: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_REMOTE_EXECUTION_ENABLED", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
+    remote_execution_allowed_workers_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_REMOTE_ALLOWED_WORKERS", "")
+    )
+    remote_execution_enabled_capabilities_str: str = field(
+        default_factory=lambda: os.getenv(
+            "JARVIS_REMOTE_ENABLED_CAPABILITIES",
+            "worker.get_status,worker.get_resource_snapshot",
+        )
+    )
+    remote_execution_max_concurrent: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_REMOTE_MAX_CONCURRENT", "2"))
+    )
+    remote_execution_max_queue_size: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_REMOTE_MAX_QUEUE_SIZE", "8"))
+    )
+    remote_execution_default_timeout: float = field(
+        default_factory=lambda: float(os.getenv("JARVIS_REMOTE_DEFAULT_TIMEOUT", "10.0"))
+    )
+    remote_execution_max_timeout: float = field(
+        default_factory=lambda: float(os.getenv("JARVIS_REMOTE_MAX_TIMEOUT", "30.0"))
+    )
+    remote_execution_max_input_bytes: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_REMOTE_MAX_INPUT_BYTES", "16384"))
+    )
+    remote_execution_max_output_bytes: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_REMOTE_MAX_OUTPUT_BYTES", "32768"))
+    )
+    remote_execution_allowed_roots_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_REMOTE_ALLOWED_ROOTS", "")
+    )
+    remote_execution_allowed_extensions_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_REMOTE_ALLOWED_EXTENSIONS", ".txt,.md,.json,.log,.csv")
+    )
+    remote_execution_cancellation_grace: float = field(
+        default_factory=lambda: float(os.getenv("JARVIS_REMOTE_CANCEL_GRACE", "2.0"))
+    )
+    remote_execution_history_retention: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_REMOTE_HISTORY_RETENTION", "200"))
+    )
     app_paths: AppPaths = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -338,6 +382,23 @@ class JarvisConfig:
                     "Non-loopback distributed_listen_host requires explicit distributed_allow_lan=True."
                 )
 
+        if self.remote_execution_max_concurrent < 1 or self.remote_execution_max_concurrent > 8:
+            errors.append("remote_execution_max_concurrent must be within 1..8.")
+        if self.remote_execution_max_queue_size < 1 or self.remote_execution_max_queue_size > 64:
+            errors.append("remote_execution_max_queue_size must be within 1..64.")
+        if self.remote_execution_default_timeout <= 0 or self.remote_execution_default_timeout > self.remote_execution_max_timeout:
+            errors.append("remote_execution_default_timeout must be > 0 and <= remote_execution_max_timeout.")
+        if self.remote_execution_max_timeout <= 0 or self.remote_execution_max_timeout > 300.0:
+            errors.append("remote_execution_max_timeout must be within (0, 300].")
+        if self.remote_execution_max_input_bytes < 256 or self.remote_execution_max_input_bytes > 131_072:
+            errors.append("remote_execution_max_input_bytes must be within 256..131072.")
+        if self.remote_execution_max_output_bytes < 256 or self.remote_execution_max_output_bytes > 200_000:
+            errors.append("remote_execution_max_output_bytes must be within 256..200000.")
+        if self.remote_execution_cancellation_grace <= 0:
+            errors.append("remote_execution_cancellation_grace must be > 0.")
+        if self.remote_execution_history_retention < 10:
+            errors.append("remote_execution_history_retention must be >= 10.")
+
         if strict and errors:
             raise ConfigValidationError("; ".join(errors))
         return errors
@@ -369,6 +430,9 @@ class JarvisConfig:
             "backups_dir": str(self.app_paths.backups_dir),
             "distributed_transport_enabled": self.distributed_transport_enabled,
             "distributed_listen_host": self.distributed_listen_host,
+            "remote_execution_enabled": self.remote_execution_enabled,
+            "remote_execution_max_concurrent": self.remote_execution_max_concurrent,
+            "remote_execution_max_queue_size": self.remote_execution_max_queue_size,
         }
 
     @property

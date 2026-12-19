@@ -103,6 +103,12 @@ class MessageType(str, Enum):
     EMERGENCY_STOP_ACK = "EMERGENCY_STOP_ACK"
     WORKER_LEASE_ISSUE = "WORKER_LEASE_ISSUE"
     WORKER_LEASE_SYNC = "WORKER_LEASE_SYNC"
+    # Phase T15 Gate 6: Controlled Remote Worker Execution
+    TASK_SUBMIT = "TASK_SUBMIT"
+    TASK_RECEIPT = "TASK_RECEIPT"
+    TASK_CANCEL = "TASK_CANCEL"
+    TASK_STATUS_QUERY = "TASK_STATUS_QUERY"
+    TASK_STATUS_RESPONSE = "TASK_STATUS_RESPONSE"
 
 
 def parse_utc_iso(ts_str: str) -> datetime:

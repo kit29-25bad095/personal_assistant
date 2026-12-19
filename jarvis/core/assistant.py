@@ -237,6 +237,15 @@ class JarvisAssistant:
             t11_repo=self.authorization_service.repository,
         )
         self.distributed_authorization = None
+        from jarvis.distributed.execution.models import RemoteExecutionConfig
+        from jarvis.distributed.execution.repository import DistributedTaskRepository
+        self.remote_execution_config = RemoteExecutionConfig.from_jarvis_config(self.config)
+        self.distributed_task_repository = DistributedTaskRepository(
+            self.db,
+            history_retention=self.remote_execution_config.history_retention,
+        )
+        self.distributed_task_coordinator = None
+        self.remote_worker_executor = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
@@ -358,6 +367,11 @@ class JarvisAssistant:
             self._lifecycle.transition(LifecycleState.STOPPING)
 
             try:
+                if hasattr(self, "remote_worker_executor") and self.remote_worker_executor is not None:
+                    try:
+                        self.remote_worker_executor.stop(timeout=2.0)
+                    except Exception as e:
+                        logger.debug(f"Error stopping remote worker executor: {e}")
                 if hasattr(self, "discovery_service") and self.discovery_service is not None:
                     try:
                         self.discovery_service.stop(timeout=2.0)

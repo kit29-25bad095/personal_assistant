@@ -137,3 +137,35 @@ class WorkerLeaseError(DistributedAuthorizationError):
 
 class EmergencyStopStateError(DistributedAuthorizationError):
     """Raised when EmergencyStop blocks an operation or recovery/event state is invalid."""
+
+
+class RemoteExecutionError(DistributedError):
+    """Base error for Phase T15 Gate 6 controlled remote worker execution."""
+
+
+class RemoteExecutionDisabledError(RemoteExecutionError):
+    """Raised when remote execution or targeted worker/capability is disabled by configuration."""
+
+
+class RemoteCapabilityError(RemoteExecutionError):
+    """Raised on duplicate, unknown, forbidden, disabled, or invalid capability specs."""
+
+
+class RemoteTaskValidationError(RemoteExecutionError):
+    """Raised when a remote task request, argument schema, digest, or output fails validation."""
+
+
+class RemoteTaskStateError(RemoteExecutionError):
+    """Raised on illegal remote task state transitions or invalid cancellation requests."""
+
+
+class RemoteTaskTimeoutError(RemoteExecutionError):
+    """Raised when a remote task exceeds its execution deadline."""
+
+
+class RemoteTaskRejectedError(RemoteExecutionError):
+    """Raised when Hub coordinator or worker boundary rejects a remote execution task."""
+
+
+class RemoteQueueFullError(RemoteExecutionError):
+    """Raised when a worker's bounded pending task queue is full."""

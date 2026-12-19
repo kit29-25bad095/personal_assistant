@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 6
+    SCHEMA_VERSION = 7
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -211,6 +211,9 @@ class DatabaseManager:
 
         if current < 6:
             self._apply_v6_migration_unlocked(conn, now_iso)
+
+        if current < 7:
+            self._apply_v7_migration_unlocked(conn, now_iso)
 
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
@@ -431,6 +434,80 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
             (6, "Add Gate 5 distributed authorization, lease, EmergencyStop & audit tables", now_iso),
+        )
+
+    def _apply_v7_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v6 -> v7 schema migration atomically for Gate 6 remote execution tasks & idempotency."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS distributed_remote_tasks (
+                task_id TEXT PRIMARY KEY,
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                hub_id TEXT NOT NULL,
+                worker_node_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                capability_id TEXT NOT NULL,
+                capability_version TEXT NOT NULL DEFAULT '1.0.0',
+                args_digest TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL CHECK(
+                    state IN (
+                        'CREATED',
+                        'RECEIVED',
+                        'VALIDATING',
+                        'AUTHORIZED',
+                        'QUEUED',
+                        'RUNNING',
+                        'COMPLETED',
+                        'FAILED',
+                        'CANCEL_REQUESTED',
+                        'CANCELLED',
+                        'TIMED_OUT',
+                        'UNKNOWN_OUTCOME',
+                        'REJECTED'
+                    )
+                ),
+                supports_cancellation INTEGER NOT NULL DEFAULT 0 CHECK(supports_cancellation IN (0, 1)),
+                is_idempotent INTEGER NOT NULL DEFAULT 1 CHECK(is_idempotent IN (0, 1)),
+                has_external_effects INTEGER NOT NULL DEFAULT 0 CHECK(has_external_effects IN (0, 1)),
+                created_at TEXT NOT NULL,
+                started_at TEXT,
+                completed_at TEXT,
+                updated_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                duration_seconds REAL NOT NULL DEFAULT 0.0,
+                result_digest TEXT NOT NULL DEFAULT '',
+                receipt_json TEXT NOT NULL DEFAULT '{}',
+                error_code TEXT NOT NULL DEFAULT '',
+                sanitized_error TEXT NOT NULL DEFAULT '',
+                audit_event_id TEXT NOT NULL DEFAULT '',
+                correlation_id TEXT NOT NULL DEFAULT '',
+                needs_reconciliation INTEGER NOT NULL DEFAULT 0 CHECK(needs_reconciliation IN (0, 1))
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_remote_tasks_role_state ON distributed_remote_tasks(role, state, updated_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_remote_tasks_worker ON distributed_remote_tasks(worker_node_id, created_at DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_task_idempotency (
+                scope_key TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                operation_id TEXT NOT NULL,
+                args_digest TEXT NOT NULL,
+                final_state TEXT NOT NULL,
+                receipt_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                PRIMARY KEY (scope_key, idempotency_key)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_remote_idem_exp ON distributed_task_idempotency(expires_at)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (7, "Add Gate 6 distributed_remote_tasks and distributed_task_idempotency tables", now_iso),
         )
 
     @staticmethod

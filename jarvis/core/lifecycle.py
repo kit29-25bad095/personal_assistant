@@ -439,6 +439,9 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "pending_pairing_approvals": pending_pairing_count,
                 "discovery_running": disc_running,
                 "distributed_audit_chain_intact": dist_chain_ok,
+                "remote_execution_enabled": bool(
+                    getattr(getattr(assistant, "config", None), "remote_execution_enabled", False)
+                ),
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],
