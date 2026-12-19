@@ -830,8 +830,8 @@ class TestSyncSecurityReplayAndMigration(unittest.TestCase):
                 c_rb.close()
 
             mgr = DatabaseManager(v7_path)
-            self.assertEqual(mgr.get_schema_version(), 8)
-            self.assertTrue((Path(tmp) / "backups" / "pre_migrate_v7_to_v8.db").is_file())
+            self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
+            self.assertTrue((Path(tmp) / "backups" / f"pre_migrate_v7_to_v{DatabaseManager.SCHEMA_VERSION}.db").is_file())
             c_ok = mgr.get_connection()
             try:
                 tables = {r[0] for r in c_ok.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}

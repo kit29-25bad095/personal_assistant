@@ -319,6 +319,24 @@ class JarvisConfig:
     distributed_sync_backoff_base_seconds: float = field(
         default_factory=lambda: float(os.getenv("JARVIS_DISTRIBUTED_SYNC_BACKOFF", "0.25"))
     )
+    # Distributed Scheduling & Coordination (Phase T15 Gate 8 — disabled by default)
+    distributed_scheduling_enabled: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_SCHEDULING_ENABLED", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
+    distributed_scheduling_max_active: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_SCHEDULING_MAX_ACTIVE", "64"))
+    )
+    distributed_scheduling_max_retries: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_SCHEDULING_MAX_RETRIES", "2"))
+    )
+    distributed_scheduling_default_timeout: float = field(
+        default_factory=lambda: float(os.getenv("JARVIS_DISTRIBUTED_SCHEDULING_TIMEOUT", "15.0"))
+    )
+    distributed_scheduling_require_online: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_SCHEDULING_REQUIRE_ONLINE", "true").lower()
+        in ("1", "true", "yes", "on")
+    )
     app_paths: AppPaths = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -429,6 +447,12 @@ class JarvisConfig:
             errors.append("distributed_sync_max_retries must be within 0..10.")
         if self.distributed_sync_backoff_base_seconds <= 0:
             errors.append("distributed_sync_backoff_base_seconds must be > 0.")
+        if self.distributed_scheduling_max_active < 1 or self.distributed_scheduling_max_active > 500:
+            errors.append("distributed_scheduling_max_active must be within 1..500.")
+        if self.distributed_scheduling_max_retries < 0 or self.distributed_scheduling_max_retries > 5:
+            errors.append("distributed_scheduling_max_retries must be within 0..5.")
+        if self.distributed_scheduling_default_timeout <= 0 or self.distributed_scheduling_default_timeout > 300.0:
+            errors.append("distributed_scheduling_default_timeout must be within (0, 300].")
 
         if strict and errors:
             raise ConfigValidationError("; ".join(errors))
@@ -465,6 +489,7 @@ class JarvisConfig:
             "remote_execution_max_concurrent": self.remote_execution_max_concurrent,
             "remote_execution_max_queue_size": self.remote_execution_max_queue_size,
             "distributed_sync_enabled": self.distributed_sync_enabled,
+            "distributed_scheduling_enabled": self.distributed_scheduling_enabled,
         }
 
     @property

@@ -445,6 +445,9 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "distributed_sync_enabled": bool(
                     getattr(getattr(assistant, "config", None), "distributed_sync_enabled", False)
                 ),
+                "distributed_scheduling_enabled": bool(
+                    getattr(getattr(assistant, "config", None), "distributed_scheduling_enabled", False)
+                ),
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],

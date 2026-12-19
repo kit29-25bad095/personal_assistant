@@ -7,12 +7,14 @@ from typing import Any, Callable, Dict, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -38,6 +40,8 @@ class SecurityCenterDialog(QDialog):
         pairing_service: Optional[Any] = None,
         sync_policy_engine: Optional[Any] = None,
         sync_repository: Optional[Any] = None,
+        distributed_scheduler_engine: Optional[Any] = None,
+        distributed_schedule_repository: Optional[Any] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -49,6 +53,10 @@ class SecurityCenterDialog(QDialog):
         self.pairing_service = pairing_service
         self.sync_policy_engine = sync_policy_engine
         self.sync_repository = sync_repository
+        self.distributed_scheduler_engine = distributed_scheduler_engine
+        self.distributed_schedule_repository = distributed_schedule_repository or (
+            distributed_scheduler_engine.repository if distributed_scheduler_engine is not None else None
+        )
         self.setWindowTitle("JARVIS // UNIFIED SECURITY CENTER")
         self.resize(1040, 680)
         self._apply_theme()
@@ -303,6 +311,70 @@ class SecurityCenterDialog(QDialog):
             sync_layout.addWidget(self.sync_conflicts_table)
             self.tabs.addTab(tab_sync, "Selective Sync")
 
+        if self.distributed_scheduler_engine is not None or self.distributed_schedule_repository is not None:
+            tab_dsched = QWidget()
+            ds_layout = QVBoxLayout(tab_dsched)
+            ds_form = QHBoxLayout()
+            self.txt_sched_name = QLineEdit()
+            self.txt_sched_name.setPlaceholderText("Schedule Name")
+            self.cbo_sched_worker = QComboBox()
+            self.cbo_sched_worker.currentIndexChanged.connect(self._on_sched_worker_changed)
+            self.cbo_sched_cap = QComboBox()
+            self.cbo_sched_cap.currentIndexChanged.connect(self._update_sched_approval_hint)
+            self.cbo_sched_type = QComboBox()
+            self.cbo_sched_type.addItems(["ONE_TIME", "RECURRING"])
+            self.txt_sched_time = QLineEdit()
+            self.txt_sched_time.setPlaceholderText("ISO Datetime (YYYY-MM-DD HH:MM) or HH:MM")
+            self.txt_sched_tz = QLineEdit("UTC")
+            self.cbo_sched_misfire = QComboBox()
+            self.cbo_sched_misfire.addItems(["SKIP", "RUN_ONCE", "EXPIRE"])
+            for w in (
+                self.txt_sched_name,
+                self.cbo_sched_worker,
+                self.cbo_sched_cap,
+                self.cbo_sched_type,
+                self.txt_sched_time,
+                self.txt_sched_tz,
+                self.cbo_sched_misfire,
+            ):
+                ds_form.addWidget(w)
+            ds_layout.addLayout(ds_form)
+
+            ds_actions = QHBoxLayout()
+            self.lbl_sched_approval = QLabel("Approval Policy: Select trusted worker & capability")
+            ds_actions.addWidget(self.lbl_sched_approval)
+            ds_actions.addStretch()
+            btn_ds_create = QPushButton("CREATE SCHEDULE")
+            btn_ds_create.clicked.connect(self._create_distributed_schedule)
+            btn_ds_pause = QPushButton("PAUSE")
+            btn_ds_pause.clicked.connect(self._pause_selected_distributed_schedule)
+            btn_ds_resume = QPushButton("RESUME")
+            btn_ds_resume.clicked.connect(self._resume_selected_distributed_schedule)
+            btn_ds_cancel = QPushButton("CANCEL")
+            btn_ds_cancel.setObjectName("dangerBtn")
+            btn_ds_cancel.clicked.connect(self._cancel_selected_distributed_schedule)
+            for b in (btn_ds_create, btn_ds_pause, btn_ds_resume, btn_ds_cancel):
+                ds_actions.addWidget(b)
+            ds_layout.addLayout(ds_actions)
+
+            self.dist_sched_table = QTableWidget(0, 7)
+            self.dist_sched_table.setHorizontalHeaderLabels(
+                ["Schedule ID", "Name", "Worker ID", "Capability", "Status", "Next Run (UTC / TZ)", "Approval"]
+            )
+            self.dist_sched_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            self.dist_sched_table.setSelectionBehavior(QTableWidget.SelectRows)
+            self.dist_sched_table.itemSelectionChanged.connect(self._load_selected_schedule_history)
+            ds_layout.addWidget(self.dist_sched_table)
+
+            ds_layout.addWidget(QLabel("Distributed Execution & Audit History:"))
+            self.dist_history_table = QTableWidget(0, 5)
+            self.dist_history_table.setHorizontalHeaderLabels(
+                ["Timestamp", "Event / Occurrence", "Outcome", "Actor", "Details"]
+            )
+            self.dist_history_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            ds_layout.addWidget(self.dist_history_table)
+            self.tabs.addTab(tab_dsched, "Distributed Scheduling")
+
         layout.addWidget(self.tabs)
 
     def _load_data(self) -> None:
@@ -359,6 +431,7 @@ class SecurityCenterDialog(QDialog):
         self._load_diagnostics()
         self._load_pairing_and_devices()
         self._load_sync_controls()
+        self._load_distributed_schedules()
 
     def _load_pairing_and_devices(self) -> None:
         if hasattr(self, "pairing_table") and self.pairing_service is not None:
@@ -599,3 +672,169 @@ class SecurityCenterDialog(QDialog):
             reason="Revoked in Unified Security Center",
         )
         self._load_data()
+
+    def _load_distributed_schedules(self) -> None:
+        if not hasattr(self, "dist_sched_table") or self.distributed_schedule_repository is None:
+            return
+        if self.device_registry is not None and hasattr(self, "cbo_sched_worker"):
+            prev_worker = self.cbo_sched_worker.currentData()
+            self.cbo_sched_worker.blockSignals(True)
+            self.cbo_sched_worker.clear()
+            for dev in self.device_registry.list_devices(include_revoked=False):
+                if getattr(dev.trust_state, "value", "") == "TRUSTED" and getattr(dev.role, "value", "") == "worker":
+                    self.cbo_sched_worker.addItem(f"{dev.metadata.display_name} ({dev.node_id[:8]}...)", dev.node_id)
+            if prev_worker:
+                idx = self.cbo_sched_worker.findData(prev_worker)
+                if idx >= 0:
+                    self.cbo_sched_worker.setCurrentIndex(idx)
+            self.cbo_sched_worker.blockSignals(False)
+            self._on_sched_worker_changed()
+
+        from datetime import datetime, timezone
+
+        rows = self.distributed_schedule_repository.list_schedules(limit=100)
+        self.dist_sched_table.setRowCount(len(rows))
+        for r_idx, s in enumerate(rows):
+            next_txt = (
+                datetime.fromtimestamp(s.next_run_utc, tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+                if s.next_run_utc is not None
+                else "NONE"
+            )
+            self.dist_sched_table.setItem(r_idx, 0, QTableWidgetItem(s.schedule_id))
+            self.dist_sched_table.setItem(r_idx, 1, QTableWidgetItem(s.name))
+            self.dist_sched_table.setItem(r_idx, 2, QTableWidgetItem(s.target_worker_id))
+            self.dist_sched_table.setItem(r_idx, 3, QTableWidgetItem(s.capability_id))
+            self.dist_sched_table.setItem(r_idx, 4, QTableWidgetItem(s.status.value))
+            self.dist_sched_table.setItem(r_idx, 5, QTableWidgetItem(f"{next_txt} ({s.timezone_name})"))
+            self.dist_sched_table.setItem(r_idx, 6, QTableWidgetItem("REQUIRED" if s.requires_approval else s.declared_risk.value))
+        self._load_selected_schedule_history()
+
+    def _on_sched_worker_changed(self) -> None:
+        if not hasattr(self, "cbo_sched_worker") or self.device_registry is None:
+            return
+        self.cbo_sched_cap.blockSignals(True)
+        self.cbo_sched_cap.clear()
+        wid = self.cbo_sched_worker.currentData()
+        if wid:
+            dev = self.device_registry.get_device(wid)
+            if dev is not None:
+                for cap in dev.capabilities:
+                    self.cbo_sched_cap.addItem(f"{cap.name} [{cap.risk_tier}]", (cap.name, cap.risk_tier, cap.requires_local_approval))
+        self.cbo_sched_cap.blockSignals(False)
+        self._update_sched_approval_hint()
+
+    def _update_sched_approval_hint(self) -> None:
+        if not hasattr(self, "lbl_sched_approval"):
+            return
+        data = self.cbo_sched_cap.currentData()
+        if not data:
+            self.lbl_sched_approval.setText("Approval Policy: Select a TRUSTED worker and capability.")
+            return
+        cap_name, risk_tier, req_local = data
+        need = risk_tier in ("MEDIUM", "HIGH", "CRITICAL") or bool(req_local)
+        self.lbl_sched_approval.setText(
+            f"Capability: {cap_name} | Risk: {risk_tier} | Explicit Dispatch Approval: {'REQUIRED' if need else 'POLICY-EVALUATED'}"
+        )
+
+    def _load_selected_schedule_history(self) -> None:
+        if not hasattr(self, "dist_history_table") or self.distributed_schedule_repository is None:
+            return
+        row = self.dist_sched_table.currentRow()
+        self.dist_history_table.setRowCount(0)
+        if row < 0:
+            return
+        sid = self.dist_sched_table.item(row, 0).text().strip()
+        hist = self.distributed_schedule_repository.list_history(sid, limit=50)
+        self.dist_history_table.setRowCount(len(hist))
+        for idx, h in enumerate(hist):
+            self.dist_history_table.setItem(idx, 0, QTableWidgetItem(str(h.get("created_at", ""))))
+            self.dist_history_table.setItem(idx, 1, QTableWidgetItem(f"{h.get('event_type', '')} ({h.get('occurrence_id', '')})"))
+            self.dist_history_table.setItem(idx, 2, QTableWidgetItem(str(h.get("outcome", ""))))
+            self.dist_history_table.setItem(idx, 3, QTableWidgetItem(str(h.get("actor", ""))))
+            self.dist_history_table.setItem(idx, 4, QTableWidgetItem(str(h.get("details", ""))[:120]))
+
+    def _create_distributed_schedule(self) -> None:
+        if self.distributed_scheduler_engine is None:
+            return
+        wid = self.cbo_sched_worker.currentData()
+        cap_data = self.cbo_sched_cap.currentData()
+        if not wid or not cap_data:
+            QMessageBox.warning(self, "Missing Selection", "Explicit trusted worker and capability are required.")
+            return
+        cap_name = cap_data[0]
+        from datetime import datetime
+        from jarvis.distributed.scheduling.schedule_models import DistributedMisfirePolicy
+        from jarvis.scheduler.models import RecurrenceFrequency, RecurrenceRule, ScheduleType
+
+        try:
+            stype = ScheduleType(self.cbo_sched_type.currentText().strip())
+            tz_name = self.txt_sched_tz.text().strip() or "UTC"
+            misfire = DistributedMisfirePolicy(self.cbo_sched_misfire.currentText().strip())
+            name = self.txt_sched_name.text().strip() or f"Remote {cap_name}"
+            time_txt = self.txt_sched_time.text().strip()
+            if stype == ScheduleType.ONE_TIME:
+                run_dt = datetime.fromisoformat(time_txt)
+                self.distributed_scheduler_engine.create_schedule(
+                    name=name,
+                    target_worker_id=wid,
+                    capability_id=cap_name,
+                    schedule_type=ScheduleType.ONE_TIME,
+                    run_at=run_dt,
+                    timezone_name=tz_name,
+                    misfire_policy=misfire,
+                    caller_role="HUB",
+                )
+            else:
+                rule = RecurrenceRule(frequency=RecurrenceFrequency.DAILY, time_of_day=time_txt or "09:00")
+                self.distributed_scheduler_engine.create_schedule(
+                    name=name,
+                    target_worker_id=wid,
+                    capability_id=cap_name,
+                    schedule_type=ScheduleType.RECURRING,
+                    recurrence_rule=rule,
+                    timezone_name=tz_name,
+                    misfire_policy=misfire,
+                    caller_role="HUB",
+                )
+            self._load_data()
+        except Exception as exc:
+            QMessageBox.critical(self, "Schedule Creation Rejected", str(exc))
+
+    def _pause_selected_distributed_schedule(self) -> None:
+        if self.distributed_scheduler_engine is None:
+            return
+        row = self.dist_sched_table.currentRow()
+        if row < 0:
+            return
+        sid = self.dist_sched_table.item(row, 0).text().strip()
+        try:
+            self.distributed_scheduler_engine.pause_schedule(sid, actor="hub_user", caller_role="HUB")
+            self._load_data()
+        except Exception as exc:
+            QMessageBox.critical(self, "Pause Rejected", str(exc))
+
+    def _resume_selected_distributed_schedule(self) -> None:
+        if self.distributed_scheduler_engine is None:
+            return
+        row = self.dist_sched_table.currentRow()
+        if row < 0:
+            return
+        sid = self.dist_sched_table.item(row, 0).text().strip()
+        try:
+            self.distributed_scheduler_engine.resume_schedule(sid, actor="hub_user", caller_role="HUB")
+            self._load_data()
+        except Exception as exc:
+            QMessageBox.critical(self, "Resume Rejected", str(exc))
+
+    def _cancel_selected_distributed_schedule(self) -> None:
+        if self.distributed_scheduler_engine is None:
+            return
+        row = self.dist_sched_table.currentRow()
+        if row < 0:
+            return
+        sid = self.dist_sched_table.item(row, 0).text().strip()
+        try:
+            self.distributed_scheduler_engine.cancel_schedule(sid, actor="hub_user", caller_role="HUB")
+            self._load_data()
+        except Exception as exc:
+            QMessageBox.critical(self, "Cancel Rejected", str(exc))

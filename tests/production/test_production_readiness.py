@@ -151,7 +151,7 @@ class TestProductionLoggingOfflineAndPrivacy(unittest.TestCase):
         self.assertTrue(ok, msg)
         info = get_build_info()
         self.assertEqual(info["version"], "1.0.0")
-        self.assertEqual(info["schema_version"], 8)
+        self.assertEqual(info["schema_version"], 9)
 
     def test_cli_flags_version_validate_backup_and_export(self):
         repo = Path(__file__).resolve().parents[2]

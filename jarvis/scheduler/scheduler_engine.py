@@ -71,6 +71,13 @@ class SchedulerEngine:
         )
         self._lock = threading.Lock()
         self._status_listeners: List[Callable[[Dict], None]] = []
+        self._tick_hooks: List[Callable[[datetime, bool], None]] = []
+
+    def register_tick_hook(self, hook: Callable[[datetime, bool], None]) -> None:
+        """Register an optional bounded tick hook (e.g. Hub distributed scheduling)."""
+        with self._lock:
+            if hook not in self._tick_hooks:
+                self._tick_hooks.append(hook)
 
     @property
     def is_running(self) -> bool:
@@ -242,6 +249,14 @@ class SchedulerEngine:
                 else:
                     outcome = self._execute_claimed_occurrence(schedule, occ)
                     outcomes.append(outcome)
+
+        for hook in list(self._tick_hooks):
+            if self._stop_event.is_set() or self.emergency_stop.is_stopped():
+                break
+            try:
+                hook(now, dispatch_async)
+            except Exception as exc:
+                logger.error(f"Scheduler tick hook error: {exc}")
 
         return outcomes
 

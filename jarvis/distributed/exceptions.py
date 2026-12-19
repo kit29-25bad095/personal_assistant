@@ -197,3 +197,27 @@ class SyncConflictError(SyncError):
 
 class SyncPrivacyViolationError(SyncError):
     """Raised when local-only, secret, credential, or unapproved personal data attempts synchronization."""
+
+
+class DistributedSchedulingError(DistributedError):
+    """Base error for Phase T15 Gate 8 distributed scheduling and coordination."""
+
+
+class DistributedScheduleValidationError(DistributedSchedulingError):
+    """Raised when a distributed schedule definition, worker selection, or occurrence payload is invalid."""
+
+
+class DistributedScheduleNotFoundError(DistributedSchedulingError):
+    """Raised when referencing an unknown distributed schedule or occurrence."""
+
+
+class DistributedScheduleStateError(DistributedSchedulingError):
+    """Raised on illegal distributed schedule or occurrence state transitions."""
+
+
+class DistributedSchedulePolicyError(DistributedSchedulingError):
+    """Raised when distributed scheduling policy, security, or worker authority rules deny an action."""
+
+
+class DistributedScheduleConflictError(DistributedSchedulingError):
+    """Raised on duplicate occurrence dispatch or concurrent schedule version conflict."""

@@ -251,6 +251,11 @@ class JarvisAssistant:
         self.distributed_sync_config = SyncConfig.from_jarvis_config(self.config)
         self.distributed_sync_repository = DistributedSyncRepository(self.db, default_role="HUB")
         self.distributed_sync_engine = None
+        from jarvis.distributed.scheduling.schedule_models import DistributedSchedulingConfig
+        from jarvis.distributed.scheduling.schedule_repository import DistributedScheduleRepository
+        self.distributed_scheduling_config = DistributedSchedulingConfig.from_jarvis_config(self.config)
+        self.distributed_schedule_repository = DistributedScheduleRepository(self.db)
+        self.distributed_schedule_engine = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(

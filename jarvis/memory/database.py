@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 8
+    SCHEMA_VERSION = 9
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -217,6 +217,9 @@ class DatabaseManager:
 
         if current < 8:
             self._apply_v8_migration_unlocked(conn, now_iso)
+
+        if current < 9:
+            self._apply_v9_migration_unlocked(conn, now_iso)
 
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
@@ -633,6 +636,136 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
             (8, "Add Gate 7 selective distributed synchronization tables", now_iso),
+        )
+
+    def _apply_v9_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v8 -> v9 schema migration atomically for Gate 8 distributed scheduling tables."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS distributed_schedules (
+                schedule_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                hub_id TEXT NOT NULL,
+                target_worker_id TEXT NOT NULL,
+                capability_id TEXT NOT NULL,
+                capability_version TEXT NOT NULL DEFAULT '1.0.0',
+                arguments_json TEXT NOT NULL DEFAULT '{}',
+                args_digest TEXT NOT NULL,
+                resource TEXT NOT NULL DEFAULT '*',
+                schedule_type TEXT NOT NULL CHECK(schedule_type IN ('ONE_TIME', 'RECURRING')),
+                recurrence_json TEXT,
+                timezone_name TEXT NOT NULL DEFAULT 'UTC',
+                windows_timezone TEXT,
+                scheduled_for_utc REAL NOT NULL,
+                next_run_utc REAL,
+                expires_at_utc REAL,
+                execution_limit INTEGER,
+                misfire_policy TEXT NOT NULL DEFAULT 'SKIP' CHECK(misfire_policy IN ('SKIP', 'RUN_ONCE', 'EXPIRE')),
+                retry_policy_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL CHECK(
+                    status IN (
+                        'SCHEDULED', 'DUE', 'DISPATCHING', 'RUNNING',
+                        'COMPLETED', 'FAILED', 'PAUSED', 'CANCELLED', 'EXPIRED', 'UNKNOWN_OUTCOME'
+                    )
+                ),
+                requires_approval INTEGER NOT NULL DEFAULT 0 CHECK(requires_approval IN (0, 1)),
+                declared_risk TEXT NOT NULL DEFAULT 'LOW',
+                requested_by TEXT NOT NULL DEFAULT 'hub_user',
+                requested_by_ai INTEGER NOT NULL DEFAULT 0 CHECK(requested_by_ai IN (0, 1)),
+                version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+                execution_count INTEGER NOT NULL DEFAULT 0 CHECK(execution_count >= 0),
+                missed_count INTEGER NOT NULL DEFAULT 0 CHECK(missed_count >= 0),
+                failure_count INTEGER NOT NULL DEFAULT 0 CHECK(failure_count >= 0),
+                last_run_utc REAL,
+                last_occurrence_id TEXT,
+                last_remote_task_id TEXT,
+                last_error TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_sched_due ON distributed_schedules(status, next_run_utc)",
+            "CREATE INDEX IF NOT EXISTS idx_dist_sched_worker ON distributed_schedules(target_worker_id, status)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_schedule_occurrences (
+                occurrence_id TEXT PRIMARY KEY,
+                schedule_id TEXT NOT NULL REFERENCES distributed_schedules(schedule_id) ON DELETE CASCADE,
+                schedule_version INTEGER NOT NULL DEFAULT 1,
+                hub_id TEXT NOT NULL,
+                target_worker_id TEXT NOT NULL,
+                capability_id TEXT NOT NULL,
+                arguments_json TEXT NOT NULL DEFAULT '{}',
+                args_digest TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                scheduled_for_utc REAL NOT NULL,
+                scheduled_local_iso TEXT NOT NULL,
+                timezone_name TEXT NOT NULL DEFAULT 'UTC',
+                status TEXT NOT NULL CHECK(
+                    status IN (
+                        'NOT_DISPATCHED', 'DISPATCH_PENDING', 'RECEIPT_RECEIVED',
+                        'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED',
+                        'EXPIRED', 'SKIPPED', 'UNKNOWN_OUTCOME'
+                    )
+                ),
+                attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(attempt_count >= 0),
+                max_retries INTEGER NOT NULL DEFAULT 2 CHECK(max_retries >= 0),
+                is_misfire INTEGER NOT NULL DEFAULT 0 CHECK(is_misfire IN (0, 1)),
+                misfire_policy_applied TEXT NOT NULL DEFAULT '',
+                remote_task_id TEXT,
+                operation_id TEXT,
+                approval_token_id TEXT,
+                dispatched_at_utc REAL,
+                receipt_received_at_utc REAL,
+                completed_at_utc REAL,
+                error_code TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                outcome_summary TEXT NOT NULL DEFAULT '',
+                needs_reconciliation INTEGER NOT NULL DEFAULT 0 CHECK(needs_reconciliation IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_occ_sched ON distributed_schedule_occurrences(schedule_id, scheduled_for_utc DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_dist_occ_reconcile ON distributed_schedule_occurrences(needs_reconciliation, status)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_schedule_dispatch_attempts (
+                attempt_id TEXT PRIMARY KEY,
+                occurrence_id TEXT NOT NULL REFERENCES distributed_schedule_occurrences(occurrence_id) ON DELETE CASCADE,
+                schedule_id TEXT NOT NULL REFERENCES distributed_schedules(schedule_id) ON DELETE CASCADE,
+                attempt_no INTEGER NOT NULL CHECK(attempt_no >= 1),
+                remote_task_id TEXT NOT NULL,
+                target_worker_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error_code TEXT NOT NULL DEFAULT '',
+                error_message TEXT NOT NULL DEFAULT '',
+                dispatched_at_utc TEXT NOT NULL,
+                finished_at_utc TEXT
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_attempt_occ ON distributed_schedule_dispatch_attempts(occurrence_id, attempt_no)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_schedule_history (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id TEXT NOT NULL REFERENCES distributed_schedules(schedule_id) ON DELETE CASCADE,
+                occurrence_id TEXT NOT NULL DEFAULT '',
+                event_type TEXT NOT NULL,
+                actor TEXT NOT NULL DEFAULT 'hub',
+                outcome TEXT NOT NULL DEFAULT '',
+                details TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_dist_sched_hist ON distributed_schedule_history(schedule_id, seq DESC)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (9, "Add Gate 8 distributed scheduling and multi-device coordination tables", now_iso),
         )
 
     @staticmethod

@@ -609,6 +609,51 @@ class DeviceRegistry:
         assert updated is not None
         return updated
 
+    def mark_connected(
+        self,
+        node_id: str,
+        *,
+        connection_state: DeviceConnectionState = DeviceConnectionState.ONLINE,
+        reason: str = "Authenticated connection established",
+        actor: str = "system",
+        correlation_id: Optional[str] = None,
+    ) -> DeviceIdentity:
+        """Mark an existing TRUSTED, unrevoked device ONLINE or DEGRADED cleanly."""
+        clean_id = self._require_valid_uuid(node_id)
+        if connection_state not in (DeviceConnectionState.ONLINE, DeviceConnectionState.DEGRADED):
+            raise UnauthorizedTrustTransitionError(
+                f"mark_connected supports ONLINE/DEGRADED only, got '{connection_state.value}'."
+            )
+        now = utc_now_iso()
+        with self._lock, self.db._lock:
+            conn = self.db.get_connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                current = self._fetch_device_unlocked(conn, clean_id)
+                if current is None:
+                    conn.rollback()
+                    raise DeviceNotFoundError(f"Device '{clean_id}' is not registered.")
+                if current.is_revoked or current.trust_state != DeviceTrustState.TRUSTED:
+                    conn.rollback()
+                    raise UnauthorizedTrustTransitionError(
+                        f"Cannot mark non-trusted/revoked device '{clean_id}' as {connection_state.value}."
+                    )
+                conn.execute(
+                    "UPDATE distributed_nodes SET connection_state = ?, last_seen_at = ?, updated_at = ? WHERE node_id = ?",
+                    (connection_state.value, now, now, clean_id),
+                )
+                updated = self._fetch_device_unlocked(conn, clean_id)
+                conn.commit()
+            except Exception:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        assert updated is not None
+        return updated
+
     def mark_disconnected(
         self,
         node_id: str,
