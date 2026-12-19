@@ -36,6 +36,8 @@ class SecurityCenterDialog(QDialog):
         diagnostics_provider: Optional[Callable[[], Dict[str, Any]]] = None,
         device_registry: Optional[Any] = None,
         pairing_service: Optional[Any] = None,
+        sync_policy_engine: Optional[Any] = None,
+        sync_repository: Optional[Any] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -45,6 +47,8 @@ class SecurityCenterDialog(QDialog):
         self.diagnostics_provider = diagnostics_provider
         self.device_registry = device_registry
         self.pairing_service = pairing_service
+        self.sync_policy_engine = sync_policy_engine
+        self.sync_repository = sync_repository
         self.setWindowTitle("JARVIS // UNIFIED SECURITY CENTER")
         self.resize(1040, 680)
         self._apply_theme()
@@ -270,6 +274,35 @@ class SecurityCenterDialog(QDialog):
             pair_layout.addWidget(self.nodes_table)
             self.tabs.addTab(tab_pair, "Device Pairing & Trust")
 
+        if self.sync_policy_engine is not None or self.sync_repository is not None:
+            tab_sync = QWidget()
+            sync_layout = QVBoxLayout(tab_sync)
+            sync_top = QHBoxLayout()
+            sync_top.addWidget(QLabel("Selective Sync Controls (Default-Deny; opt-in per device & category):"))
+            sync_top.addStretch()
+            btn_sync_rev = QPushButton("REVOKE DEVICE SYNC")
+            btn_sync_rev.setObjectName("dangerBtn")
+            btn_sync_rev.clicked.connect(self._revoke_selected_sync)
+            sync_top.addWidget(btn_sync_rev)
+            sync_layout.addLayout(sync_top)
+
+            self.sync_policy_table = QTableWidget(0, 5)
+            self.sync_policy_table.setHorizontalHeaderLabels(
+                ["Device ID", "Name", "Sync Enabled", "Permitted Categories", "Policy Ver / Revoked"]
+            )
+            self.sync_policy_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            self.sync_policy_table.setSelectionBehavior(QTableWidget.SelectRows)
+            sync_layout.addWidget(self.sync_policy_table)
+
+            sync_layout.addWidget(QLabel("Pending Synchronization Conflicts:"))
+            self.sync_conflicts_table = QTableWidget(0, 4)
+            self.sync_conflicts_table.setHorizontalHeaderLabels(
+                ["Conflict ID", "Record ID", "Category", "Conflict Reason"]
+            )
+            self.sync_conflicts_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+            sync_layout.addWidget(self.sync_conflicts_table)
+            self.tabs.addTab(tab_sync, "Selective Sync")
+
         layout.addWidget(self.tabs)
 
     def _load_data(self) -> None:
@@ -325,6 +358,7 @@ class SecurityCenterDialog(QDialog):
         self._load_audits()
         self._load_diagnostics()
         self._load_pairing_and_devices()
+        self._load_sync_controls()
 
     def _load_pairing_and_devices(self) -> None:
         if hasattr(self, "pairing_table") and self.pairing_service is not None:
@@ -527,3 +561,41 @@ class SecurityCenterDialog(QDialog):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(payload)
         QMessageBox.information(self, "Export Complete", f"Redacted security audits saved to {path}.")
+
+    def _load_sync_controls(self) -> None:
+        if hasattr(self, "sync_policy_table") and self.device_registry is not None and self.sync_policy_engine is not None:
+            nodes = self.device_registry.list_devices(include_revoked=False)
+            self.sync_policy_table.setRowCount(len(nodes))
+            for row, d in enumerate(nodes):
+                pol = self.sync_policy_engine.get_policy(d.node_id)
+                cats = ", ".join(c.value for c in pol.allowed_categories) or "NONE (DENY)"
+                self.sync_policy_table.setItem(row, 0, QTableWidgetItem(d.node_id))
+                self.sync_policy_table.setItem(row, 1, QTableWidgetItem(d.metadata.display_name))
+                self.sync_policy_table.setItem(row, 2, QTableWidgetItem("ENABLED" if pol.enabled else "DISABLED"))
+                self.sync_policy_table.setItem(row, 3, QTableWidgetItem(cats))
+                self.sync_policy_table.setItem(row, 4, QTableWidgetItem(f"v{pol.policy_version} / {'YES' if pol.revoked else 'NO'}"))
+
+        if hasattr(self, "sync_conflicts_table") and self.sync_repository is not None:
+            from jarvis.distributed.sync.sync_models import SyncConflictStatus
+
+            confs = self.sync_repository.list_conflicts(status=SyncConflictStatus.PENDING_USER_REVIEW, limit=50)
+            self.sync_conflicts_table.setRowCount(len(confs))
+            for row, c in enumerate(confs):
+                self.sync_conflicts_table.setItem(row, 0, QTableWidgetItem(c.conflict_id))
+                self.sync_conflicts_table.setItem(row, 1, QTableWidgetItem(c.record_id))
+                self.sync_conflicts_table.setItem(row, 2, QTableWidgetItem(c.category.value))
+                self.sync_conflicts_table.setItem(row, 3, QTableWidgetItem(c.conflict_reason[:120]))
+
+    def _revoke_selected_sync(self) -> None:
+        if not hasattr(self, "sync_policy_table") or self.sync_policy_engine is None:
+            return
+        row = self.sync_policy_table.currentRow()
+        if row < 0:
+            return
+        did = self.sync_policy_table.item(row, 0).text().strip()
+        self.sync_policy_engine.revoke_device_sync(
+            device_id=did,
+            actor="hub_user",
+            reason="Revoked in Unified Security Center",
+        )
+        self._load_data()

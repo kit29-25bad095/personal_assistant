@@ -169,3 +169,31 @@ class RemoteTaskRejectedError(RemoteExecutionError):
 
 class RemoteQueueFullError(RemoteExecutionError):
     """Raised when a worker's bounded pending task queue is full."""
+
+
+class SyncError(DistributedError):
+    """Base error for Phase T15 Gate 7 selective distributed state & memory synchronization."""
+
+
+class SyncDisabledError(SyncError):
+    """Raised when selective distributed synchronization is disabled by configuration or policy."""
+
+
+class SyncPolicyDeniedError(SyncError):
+    """Raised when synchronization violates default-deny device, category, or consent policy."""
+
+
+class SyncValidationError(SyncError):
+    """Raised when a sync record, cursor, digest, schema version, or batch payload fails validation."""
+
+
+class SyncSecurityError(SyncError):
+    """Raised when sync authorization, Hub identity, EmergencyStop, replay, or lease checks fail."""
+
+
+class SyncConflictError(SyncError):
+    """Raised when a deterministic sync conflict blocks blind overwrite."""
+
+
+class SyncPrivacyViolationError(SyncError):
+    """Raised when local-only, secret, credential, or unapproved personal data attempts synchronization."""

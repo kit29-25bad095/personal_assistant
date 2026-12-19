@@ -13,7 +13,7 @@ DISPLAY_NAME = "Personal J.A.R.V.I.S."
 __version__ = "1.0.0"
 BUILD_CHANNEL = "production"
 MIN_PYTHON = (3, 12)
-DB_SCHEMA_VERSION = 7
+DB_SCHEMA_VERSION = 8
 
 
 def is_frozen_build() -> bool:

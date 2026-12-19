@@ -109,6 +109,14 @@ class MessageType(str, Enum):
     TASK_CANCEL = "TASK_CANCEL"
     TASK_STATUS_QUERY = "TASK_STATUS_QUERY"
     TASK_STATUS_RESPONSE = "TASK_STATUS_RESPONSE"
+    # Phase T15 Gate 7: Selective Distributed State & Memory Synchronization
+    SYNC_REQUEST = "SYNC_REQUEST"
+    SYNC_BATCH = "SYNC_BATCH"
+    SYNC_ACK = "SYNC_ACK"
+    SYNC_CONFLICT = "SYNC_CONFLICT"
+    SYNC_STATUS_QUERY = "SYNC_STATUS_QUERY"
+    SYNC_STATUS_RESPONSE = "SYNC_STATUS_RESPONSE"
+    SYNC_POLICY_UPDATE = "SYNC_POLICY_UPDATE"
 
 
 def parse_utc_iso(ts_str: str) -> datetime:

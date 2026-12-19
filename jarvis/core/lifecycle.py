@@ -442,6 +442,9 @@ def collect_system_diagnostics(assistant: Any, *, probe_providers: bool = False)
                 "remote_execution_enabled": bool(
                     getattr(getattr(assistant, "config", None), "remote_execution_enabled", False)
                 ),
+                "distributed_sync_enabled": bool(
+                    getattr(getattr(assistant, "config", None), "distributed_sync_enabled", False)
+                ),
             },
         },
         "recent_errors": tracker.recent_errors() if tracker else [],

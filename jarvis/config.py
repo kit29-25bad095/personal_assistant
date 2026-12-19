@@ -296,6 +296,29 @@ class JarvisConfig:
     remote_execution_history_retention: int = field(
         default_factory=lambda: int(os.getenv("JARVIS_REMOTE_HISTORY_RETENTION", "200"))
     )
+    # Selective Distributed Synchronization (Phase T15 Gate 7 — disabled by default)
+    distributed_sync_enabled: bool = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_SYNC_ENABLED", "false").lower()
+        in ("1", "true", "yes", "on")
+    )
+    distributed_sync_allowed_workers_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_SYNC_WORKERS", "")
+    )
+    distributed_sync_allowed_categories_str: str = field(
+        default_factory=lambda: os.getenv("JARVIS_DISTRIBUTED_SYNC_CATEGORIES", "")
+    )
+    distributed_sync_max_batch_size: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_SYNC_MAX_BATCH", "20"))
+    )
+    distributed_sync_max_payload_bytes: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_SYNC_MAX_PAYLOAD", "65536"))
+    )
+    distributed_sync_max_retries: int = field(
+        default_factory=lambda: int(os.getenv("JARVIS_DISTRIBUTED_SYNC_MAX_RETRIES", "3"))
+    )
+    distributed_sync_backoff_base_seconds: float = field(
+        default_factory=lambda: float(os.getenv("JARVIS_DISTRIBUTED_SYNC_BACKOFF", "0.25"))
+    )
     app_paths: AppPaths = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -398,6 +421,14 @@ class JarvisConfig:
             errors.append("remote_execution_cancellation_grace must be > 0.")
         if self.remote_execution_history_retention < 10:
             errors.append("remote_execution_history_retention must be >= 10.")
+        if self.distributed_sync_max_batch_size < 1 or self.distributed_sync_max_batch_size > 100:
+            errors.append("distributed_sync_max_batch_size must be within 1..100.")
+        if self.distributed_sync_max_payload_bytes < 512 or self.distributed_sync_max_payload_bytes > 200_000:
+            errors.append("distributed_sync_max_payload_bytes must be within 512..200000.")
+        if self.distributed_sync_max_retries < 0 or self.distributed_sync_max_retries > 10:
+            errors.append("distributed_sync_max_retries must be within 0..10.")
+        if self.distributed_sync_backoff_base_seconds <= 0:
+            errors.append("distributed_sync_backoff_base_seconds must be > 0.")
 
         if strict and errors:
             raise ConfigValidationError("; ".join(errors))
@@ -433,6 +464,7 @@ class JarvisConfig:
             "remote_execution_enabled": self.remote_execution_enabled,
             "remote_execution_max_concurrent": self.remote_execution_max_concurrent,
             "remote_execution_max_queue_size": self.remote_execution_max_queue_size,
+            "distributed_sync_enabled": self.distributed_sync_enabled,
         }
 
     @property

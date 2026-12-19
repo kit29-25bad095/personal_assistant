@@ -543,7 +543,7 @@ class TestSQLiteV3ToV4MigrationAndOfflineAssistant(unittest.TestCase):
 
             mgr = DatabaseManager(db_path)
             self.assertEqual(mgr.get_schema_version(), DatabaseManager.SCHEMA_VERSION)
-            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 7)
+            self.assertEqual(DatabaseManager.SCHEMA_VERSION, 8)
 
             # Automatic pre-migration backup created cleanly
             bak = Path(tmp) / "backups" / f"pre_migrate_v3_to_v{DatabaseManager.SCHEMA_VERSION}.db"

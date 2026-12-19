@@ -21,7 +21,7 @@ class IncompatibleSchemaError(sqlite3.DatabaseError):
 class DatabaseManager:
     """Manages SQLite connection lifecycle, versioned migrations, backups, and thread safety."""
 
-    SCHEMA_VERSION = 7
+    SCHEMA_VERSION = 8
 
     def __init__(self, db_path: str | Path = "data/jarvis.db") -> None:
         self.db_path = Path(db_path)
@@ -214,6 +214,9 @@ class DatabaseManager:
 
         if current < 7:
             self._apply_v7_migration_unlocked(conn, now_iso)
+
+        if current < 8:
+            self._apply_v8_migration_unlocked(conn, now_iso)
 
         conn.execute(
             "INSERT OR REPLACE INTO schema_meta (version, updated_at) VALUES (?, ?)",
@@ -508,6 +511,128 @@ class DatabaseManager:
         conn.execute(
             "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
             (7, "Add Gate 6 distributed_remote_tasks and distributed_task_idempotency tables", now_iso),
+        )
+
+    def _apply_v8_migration_unlocked(self, conn: sqlite3.Connection, now_iso: str) -> None:
+        """Apply v7 -> v8 schema migration atomically for Gate 7 selective distributed synchronization."""
+        statements = (
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_policy (
+                policy_id TEXT PRIMARY KEY,
+                device_id TEXT NOT NULL UNIQUE,
+                policy_version INTEGER NOT NULL DEFAULT 1 CHECK(policy_version >= 1),
+                enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+                default_deny INTEGER NOT NULL DEFAULT 1 CHECK(default_deny IN (0, 1)),
+                allowed_categories_json TEXT NOT NULL DEFAULT '[]',
+                excluded_record_ids_json TEXT NOT NULL DEFAULT '[]',
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1)),
+                revocation_reason TEXT NOT NULL DEFAULT '',
+                updated_by TEXT NOT NULL DEFAULT 'hub_user',
+                updated_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_records (
+                record_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                category TEXT NOT NULL CHECK(
+                    category IN (
+                        'APPROVED_PREFERENCES',
+                        'APPROVED_CONFIGURATION',
+                        'REMINDER_METADATA',
+                        'TASK_METADATA',
+                        'APPROVED_MEMORY',
+                        'SYNC_METADATA'
+                    )
+                ),
+                source_device_id TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+                base_version INTEGER NOT NULL DEFAULT 0 CHECK(base_version >= 0),
+                schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version >= 1),
+                change_seq INTEGER NOT NULL CHECK(change_seq >= 1),
+                content_digest TEXT NOT NULL,
+                sync_eligible INTEGER NOT NULL DEFAULT 0 CHECK(sync_eligible IN (0, 1)),
+                consent_granted INTEGER NOT NULL DEFAULT 0 CHECK(consent_granted IN (0, 1)),
+                local_only INTEGER NOT NULL DEFAULT 1 CHECK(local_only IN (0, 1)),
+                local_dirty INTEGER NOT NULL DEFAULT 0 CHECK(local_dirty IN (0, 1)),
+                deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0, 1)),
+                revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0, 1)),
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                integrity_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (role, record_id)
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_sync_rec_seq ON distributed_sync_records(role, change_seq ASC)",
+            "CREATE INDEX IF NOT EXISTS idx_sync_rec_cat ON distributed_sync_records(role, category, sync_eligible)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_cursors (
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                peer_device_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                last_acked_seq INTEGER NOT NULL DEFAULT 0 CHECK(last_acked_seq >= 0),
+                last_batch_id TEXT NOT NULL DEFAULT '',
+                sync_state TEXT NOT NULL DEFAULT 'IDLE',
+                retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+                last_error TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (role, peer_device_id, category)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_acknowledgements (
+                ack_id TEXT PRIMARY KEY,
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                batch_id TEXT NOT NULL,
+                peer_device_id TEXT NOT NULL,
+                cursor_seq INTEGER NOT NULL DEFAULT 0 CHECK(cursor_seq >= 0),
+                record_ids_json TEXT NOT NULL DEFAULT '[]',
+                applied_count INTEGER NOT NULL DEFAULT 0 CHECK(applied_count >= 0),
+                rejected_count INTEGER NOT NULL DEFAULT 0 CHECK(rejected_count >= 0),
+                conflict_count INTEGER NOT NULL DEFAULT 0 CHECK(conflict_count >= 0),
+                acked_at TEXT NOT NULL,
+                UNIQUE(role, batch_id, peer_device_id)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_conflicts (
+                conflict_id TEXT PRIMARY KEY,
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                record_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                conflict_reason TEXT NOT NULL,
+                local_record_json TEXT NOT NULL DEFAULT '{}',
+                remote_record_json TEXT NOT NULL DEFAULT '{}',
+                resolution_strategy TEXT NOT NULL DEFAULT 'MANUAL_REVIEW',
+                status TEXT NOT NULL CHECK(
+                    status IN ('PENDING_USER_REVIEW', 'RESOLVED_HUB_WINS', 'RESOLVED_WORKER_WINS', 'DISMISSED')
+                ),
+                detected_at TEXT NOT NULL,
+                resolved_at TEXT,
+                resolved_by TEXT NOT NULL DEFAULT ''
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_sync_conf_status ON distributed_sync_conflicts(role, status, detected_at DESC)",
+            """
+            CREATE TABLE IF NOT EXISTS distributed_sync_history (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                role TEXT NOT NULL CHECK(role IN ('HUB', 'WORKER')),
+                batch_id TEXT NOT NULL DEFAULT '',
+                peer_device_id TEXT NOT NULL DEFAULT '',
+                operation TEXT NOT NULL,
+                status TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_sync_hist_peer ON distributed_sync_history(role, peer_device_id, seq DESC)",
+        )
+        for stmt in statements:
+            conn.execute(stmt)
+        conn.execute(
+            "INSERT OR IGNORE INTO migration_history (version, description, applied_at) VALUES (?, ?, ?)",
+            (8, "Add Gate 7 selective distributed synchronization tables", now_iso),
         )
 
     @staticmethod

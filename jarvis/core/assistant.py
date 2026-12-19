@@ -246,6 +246,11 @@ class JarvisAssistant:
         )
         self.distributed_task_coordinator = None
         self.remote_worker_executor = None
+        from jarvis.distributed.sync.sync_models import SyncConfig
+        from jarvis.distributed.sync.sync_repository import DistributedSyncRepository
+        self.distributed_sync_config = SyncConfig.from_jarvis_config(self.config)
+        self.distributed_sync_repository = DistributedSyncRepository(self.db, default_role="HUB")
+        self.distributed_sync_engine = None
 
         self.execution_policy = ExecutionPolicy()
         self.execution_manager = ExecutionManager(
